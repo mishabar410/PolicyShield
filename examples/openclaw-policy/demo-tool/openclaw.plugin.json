@@ -1,0 +1,12 @@
+{
+  "id": "policyshield-demo-notes",
+  "name": "PolicyShield Demo Notes",
+  "activation": { "onStartup": true },
+  "contracts": { "tools": ["demo_note"] },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": { "workspace": { "type": "string" } },
+    "required": ["workspace"]
+  }
+}
