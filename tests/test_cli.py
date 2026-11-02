@@ -174,6 +174,6 @@ class TestServerCLI:
         exit_code = app(["server", "--rules", valid_yaml, "--port", "9000"])
         assert exit_code == 0
         assert called["port"] == 9000
-        assert called["host"] == "0.0.0.0"
+        assert called["host"] == "127.0.0.1"
         captured = capsys.readouterr()
         assert "PolicyShield server starting" in captured.out

@@ -1,11 +1,14 @@
 {
     "id": "policyshield",
+    "activation": {
+        "onStartup": true
+    },
     "configSchema": {
         "type": "object",
         "properties": {
             "url": {
                 "type": "string",
-                "default": "http://localhost:8100",
+                "default": "http://127.0.0.1:8100",
                 "description": "PolicyShield server URL"
             },
             "mode": {
@@ -18,8 +21,13 @@
             },
             "fail_open": {
                 "type": "boolean",
-                "default": true,
-                "description": "Allow tool calls if server is unreachable"
+                "default": false,
+                "description": "Allow tool calls on transport failures and HTTP 5xx. Rejected requests and malformed verdicts still block."
+            },
+            "inject_constraints": {
+                "type": "boolean",
+                "default": false,
+                "description": "Add the policy summary to the model prompt. Requires conversation access in OpenClaw."
             },
             "timeout_ms": {
                 "type": "number",

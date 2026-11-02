@@ -451,15 +451,21 @@ class TestSDKClient:
 
 
 class TestSlackBackend:
-    def test_slack_health(self):
+    def test_slack_health(self, monkeypatch):
+        import httpx
+
         from policyshield.approval.slack import SlackApprovalBackend
 
+        monkeypatch.setattr(httpx.Client, "post", lambda *_args, **_kwargs: httpx.Response(200))
         backend = SlackApprovalBackend(webhook_url="https://hooks.slack.com/test")
-        h = backend.health()
-        assert h["healthy"] is True
-        assert h["backend"] == "slack"
+        try:
+            assert backend.health()["healthy"] is True
+        finally:
+            backend.stop()
 
-    def test_slack_submit_and_pending(self):
+    def test_slack_submit_and_pending(self, monkeypatch):
+        import httpx
+
         from policyshield.approval.base import ApprovalRequest
         from policyshield.approval.slack import SlackApprovalBackend
 
@@ -471,11 +477,16 @@ class TestSlackBackend:
             message="test",
             session_id="s1",
         )
-        # submit will fail to send to Slack (no real webhook), but stores in memory
-        backend.submit(req)
-        pending = backend.pending()
-        assert len(pending) == 1
-        assert pending[0].tool_name == "test_tool"
+
+        def unavailable(*_args, **_kwargs):
+            raise httpx.ConnectError("Slack is unavailable")
+
+        monkeypatch.setattr(httpx.Client, "post", unavailable)
+        try:
+            backend.submit(req)
+            assert [item.tool_name for item in backend.pending()] == ["test_tool"]
+        finally:
+            backend.stop()
 
     def test_slack_respond(self):
         from policyshield.approval.base import ApprovalRequest

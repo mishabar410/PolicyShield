@@ -186,7 +186,7 @@ def _cmd_setup(parsed: argparse.Namespace) -> int:
 
     # Step 4: Configure plugin in OpenClaw config
     print("→ [4/5] Configuring plugin...")
-    url = f"http://localhost:{port}"
+    url = f"http://127.0.0.1:{port}"
     oc_config_path = Path.home() / ".openclaw" / "openclaw.json"
     try:
         if oc_config_path.exists():

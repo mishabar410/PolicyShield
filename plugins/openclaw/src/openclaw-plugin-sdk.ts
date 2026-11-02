@@ -1,12 +1,6 @@
 /**
- * Type stubs for the OpenClaw Plugin SDK.
- *
- * Manually synchronized with openclaw/src/plugins/types.ts
- * Source of truth: https://github.com/openclaw/openclaw → src/plugins/types.ts
- * Last sync: 2026-02-14 (verified via raw download — all hook types match exactly)
- *
- * Only types used by the PolicyShield plugin are included here.
- * To re-sync: compare this file with the real types.ts and update differences.
+ * The subset of the OpenClaw plugin contract used by PolicyShield.
+ * The build emits this module's declarations for npm consumers.
  */
 
 // ---------------------------------------------------------------------------
@@ -23,22 +17,7 @@ export type PluginLogger = {
 // Plugin Hook Types
 // ---------------------------------------------------------------------------
 
-export type PluginHookName =
-    | "before_agent_start"
-    | "agent_end"
-    | "before_compaction"
-    | "after_compaction"
-    | "before_reset"
-    | "message_received"
-    | "message_sending"
-    | "message_sent"
-    | "before_tool_call"
-    | "after_tool_call"
-    | "tool_result_persist"
-    | "session_start"
-    | "session_end"
-    | "gateway_start"
-    | "gateway_stop";
+export type PluginHookName = keyof PluginHookHandlerMap;
 
 // Agent context shared across agent hooks
 export type PluginHookAgentContext = {
@@ -49,13 +28,13 @@ export type PluginHookAgentContext = {
     messageProvider?: string;
 };
 
-// before_agent_start
-export type PluginHookBeforeAgentStartEvent = {
+// before_prompt_build
+export type PluginHookBeforePromptBuildEvent = {
     prompt: string;
     messages?: unknown[];
 };
 
-export type PluginHookBeforeAgentStartResult = {
+export type PluginHookBeforePromptBuildResult = {
     systemPrompt?: string;
     prependContext?: string;
 };
@@ -90,10 +69,10 @@ export type PluginHookAfterToolCallEvent = {
 
 // Hook handler map (subset we use)
 export type PluginHookHandlerMap = {
-    before_agent_start: (
-        event: PluginHookBeforeAgentStartEvent,
+    before_prompt_build: (
+        event: PluginHookBeforePromptBuildEvent,
         ctx: PluginHookAgentContext,
-    ) => Promise<PluginHookBeforeAgentStartResult | void> | PluginHookBeforeAgentStartResult | void;
+    ) => Promise<PluginHookBeforePromptBuildResult | void> | PluginHookBeforePromptBuildResult | void;
     after_tool_call: (
         event: PluginHookAfterToolCallEvent,
         ctx: PluginHookToolContext,
@@ -102,8 +81,6 @@ export type PluginHookHandlerMap = {
         event: PluginHookBeforeToolCallEvent,
         ctx: PluginHookToolContext,
     ) => Promise<PluginHookBeforeToolCallResult | void> | PluginHookBeforeToolCallResult | void;
-    // Stubs for other hooks — not used by this plugin
-    [key: string]: ((...args: unknown[]) => unknown) | undefined;
 };
 
 // ---------------------------------------------------------------------------
@@ -133,7 +110,7 @@ export type OpenClawPluginApi = {
     on: <K extends PluginHookName>(
         hookName: K,
         handler: PluginHookHandlerMap[K],
-        opts?: { priority?: number },
+        opts?: { priority?: number; timeoutMs?: number },
     ) => void;
 };
 

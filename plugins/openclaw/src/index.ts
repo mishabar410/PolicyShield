@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import type {
     OpenClawPluginApi,
     OpenClawPluginDefinition,
@@ -5,10 +6,9 @@ import type {
     PluginHookBeforeToolCallResult,
     PluginHookAfterToolCallEvent,
     PluginHookToolContext,
-    PluginHookBeforeAgentStartEvent,
-    PluginHookBeforeAgentStartResult,
+    PluginHookBeforePromptBuildEvent,
+    PluginHookBeforePromptBuildResult,
     PluginHookAgentContext,
-    PluginLogger,
 } from "./openclaw-plugin-sdk.js";
 import { PolicyShieldClient } from "./client.js";
 import type { PluginConfig } from "./types.js";
@@ -17,61 +17,6 @@ export { PolicyShieldClient } from "./client.js";
 
 // Re-export SDK types that consumers may need
 export type { OpenClawPluginApi, OpenClawPluginDefinition } from "./openclaw-plugin-sdk.js";
-
-/**
- * Polls the PolicyShield server for approval status with clean timeout handling.
- * Uses AbortController + Promise.race for cancellation instead of a raw while loop.
- */
-async function waitForApproval(
-    client: PolicyShieldClient,
-    approvalId: string,
-    timeoutMs: number,
-    pollIntervalMs: number,
-    log: PluginLogger,
-): Promise<PluginHookBeforeToolCallResult | void> {
-    const controller = new AbortController();
-    const { signal } = controller;
-
-    // Set hard timeout
-    const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
-
-    try {
-        while (!signal.aborted) {
-            await new Promise<void>((resolve, reject) => {
-                const timer = setTimeout(resolve, pollIntervalMs);
-                signal.addEventListener("abort", () => {
-                    clearTimeout(timer);
-                    reject(new DOMException("Aborted", "AbortError"));
-                }, { once: true });
-            });
-
-            try {
-                const status = await client.checkApproval(approvalId);
-                if (status.status === "approved") {
-                    return undefined; // proceed with tool call
-                }
-                if (status.status === "denied") {
-                    return {
-                        block: true,
-                        blockReason: `🛡️ PolicyShield: approval denied${status.responder ? ` by ${status.responder}` : ""}`,
-                    };
-                }
-                // status === "pending" → continue polling
-            } catch (pollErr) {
-                log.warn(`Approval poll error: ${String(pollErr)}`);
-            }
-        }
-    } catch {
-        // AbortError from timeout — expected
-    } finally {
-        clearTimeout(timeoutHandle);
-    }
-
-    return {
-        block: true,
-        blockReason: `⏳ PolicyShield: approval timed out after ${timeoutMs / 1000}s`,
-    };
-}
 
 /**
  * PolicyShield plugin for OpenClaw.
@@ -84,7 +29,7 @@ async function waitForApproval(
 const plugin: OpenClawPluginDefinition = {
     id: "policyshield",
     name: "PolicyShield",
-    version: "0.9.0",
+    version: (createRequire(import.meta.url)("../package.json") as { version: string }).version,
     description: "PolicyShield — runtime policy enforcement for AI agent tool calls",
 
     register(api: OpenClawPluginApi) {
@@ -107,6 +52,7 @@ const plugin: OpenClawPluginDefinition = {
         // Read configurable values (with defaults)
         const approveTimeoutMs = rawConfig.approve_timeout_ms ?? 60_000;
         const approvePollMs = rawConfig.approve_poll_interval_ms ?? 2_000;
+        const checkTimeoutMs = rawConfig.timeout_ms ?? 5_000;
         const maxResultBytes = rawConfig.max_result_bytes ?? 10_000;
 
         // Async startup check (non-blocking)
@@ -148,18 +94,25 @@ const plugin: OpenClawPluginDefinition = {
                         return { params: verdict.modified_args };
                     }
                     if (verdict.verdict === "APPROVE" && verdict.approval_id) {
-                        return await waitForApproval(
-                            client, verdict.approval_id,
-                            approveTimeoutMs, approvePollMs, log,
-                        );
+                        try {
+                            const status = await client.waitForApproval(verdict.approval_id, {
+                                timeout: approveTimeoutMs,
+                                pollInterval: approvePollMs,
+                            });
+                            if (status.status === "approved") return undefined;
+                            return { block: true, blockReason: "PolicyShield: approval denied" };
+                        } catch {
+                            return { block: true, blockReason: "PolicyShield: approval timed out" };
+                        }
                     }
-                    return undefined; // ALLOW
+                    if (verdict.verdict === "ALLOW") return undefined;
+                    return { block: true, blockReason: "Invalid PolicyShield verdict" };
                 } catch (err) {
                     log.warn(`before_tool_call hook error: ${String(err)}`);
-                    return undefined; // fail-open
+                    return { block: true, blockReason: "PolicyShield could not check this tool call" };
                 }
             },
-            { priority: 100 },
+            { priority: 100, timeoutMs: checkTimeoutMs + approveTimeoutMs + 1_000 },
         );
 
         // ── after_tool_call: post-check for PII in output ──────
@@ -192,26 +145,28 @@ const plugin: OpenClawPluginDefinition = {
             { priority: 100 },
         );
 
-        // ── before_agent_start: inject policy constraints ──────
-        api.on(
-            "before_agent_start",
-            async (
-                _event: PluginHookBeforeAgentStartEvent,
-                _ctx: PluginHookAgentContext,
-            ): Promise<PluginHookBeforeAgentStartResult | void> => {
-                try {
-                    const constraints = await client.getConstraints();
-                    if (!constraints) return undefined;
-                    return {
-                        prependContext: `\n## 🛡️ PolicyShield Active Rules\n${constraints}\n`,
-                    };
-                } catch (err) {
-                    log.warn(`before_agent_start hook error: ${String(err)}`);
-                    return undefined;
-                }
-            },
-            { priority: 50 },
-        );
+        if (rawConfig.inject_constraints === true) {
+            // ── before_prompt_build: inject policy constraints ──────
+            api.on(
+                "before_prompt_build",
+                async (
+                    _event: PluginHookBeforePromptBuildEvent,
+                    _ctx: PluginHookAgentContext,
+                ): Promise<PluginHookBeforePromptBuildResult | void> => {
+                    try {
+                        const constraints = await client.getConstraints();
+                        if (!constraints) return undefined;
+                        return {
+                            prependContext: `\n## 🛡️ PolicyShield Active Rules\n${constraints}\n`,
+                        };
+                    } catch (err) {
+                        log.warn(`before_prompt_build hook error: ${String(err)}`);
+                        return undefined;
+                    }
+                },
+                { priority: 50 },
+            );
+        }
 
         // ── /policyshield command: manage PolicyShield from chat ──
         api.registerCommand({
