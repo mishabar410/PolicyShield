@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev]" "ruff==0.15.1"
       - name: Lint (ruff check)
         run: ruff check policyshield/ tests/ examples/openclaw-policy/
       - name: Format check (ruff format)
