@@ -52,6 +52,8 @@ tool:
 
 ## Argument matching
 
+Use `regex`, `eq`, `contains` or `not_contains` with a string value. A bare scalar is interpreted as a regex for compatibility with existing policies. Older generated `args` lists with `key` and `pattern` entries are also accepted as regex conditions. Use either `args` or `args_match` on a rule. Unknown operators and ambiguous mappings cause validation to fail with the rule ID and field name.
+
 ```yaml
 args_match:
   command:

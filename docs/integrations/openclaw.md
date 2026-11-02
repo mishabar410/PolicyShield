@@ -4,7 +4,7 @@ PolicyShield registers an OpenClaw `before_tool_call` hook. It sends the propose
 
 ## Try it locally
 
-The [repository walkthrough](https://github.com/mishabar410/PolicyShield#run-the-demo) runs OpenClaw 2026.12.1 on loopback with an isolated state directory and synthetic notes. It verifies approvals and denials against the contents of the draft file. It calls the Gateway's [tools invoke API](https://docs.openclaw.ai/gateway/tools-invoke-http-api) directly, so the run has no model dependency.
+The [repository walkthrough](https://github.com/mishabar410/PolicyShield#run-the-demo) runs OpenClaw 2026.12.1 on loopback with isolated state and synthetic notes. It verifies approvals and denials against the contents of the draft file. Direct calls use the [tools invoke API](https://docs.openclaw.ai/gateway/tools-invoke-http-api). A second scenario drives a real agent turn through the [Gateway chat endpoint](https://docs.openclaw.ai/gateway/openai-http-api) with deterministic responses from a local fixture.
 
 ## Install from a checkout
 
@@ -67,6 +67,8 @@ curl -fsS http://127.0.0.1:8100/api/v1/respond-approval \
 
 When both tokens are configured, the runtime token can check calls and poll their approval status. The operator token protects approval responses, the pending queue, kill/resume, reloading, policy compilation and application, and clearing session taint. With a single configured token, that token serves both roles. The in-memory approval queue is local to the server process.
 
+Every request to `POST /api/v1/check` is evaluated against current policy and session state. Retries perform a new check and may create a new approval request.
+
 ## Plugin configuration
 
 | Option | Default | Effect |
@@ -85,9 +87,21 @@ Review `fail_open` when upgrading an existing deployment. The default changed fr
 
 The plugin requests a Gateway hook budget long enough to check policy and wait for approval. If you set an OpenClaw timeout override for `before_tool_call`, keep it above the sum of `timeout_ms` and `approve_timeout_ms`. See [OpenClaw hook budgets](https://docs.openclaw.ai/plugins/hooks/reference).
 
+## Audit events
+
+The CLI server writes decision traces under `POLICYSHIELD_TRACE_DIR` and HTTP lifecycle events in its `audit/` subdirectory. Lifecycle records omit arguments and tool output.
+
+| Event | Meaning | Correlation fields |
+| --- | --- | --- |
+| `policy_decision` | PolicyShield evaluated the call and returned a verdict. | `request_id`, optional `approval_id` |
+| `approval_observed` | A poll read an approved or denied decision from the backend. Repeated polls can record the same result. | `approval_id` |
+| `execution_observed` | The runtime reported a returned value or an error. | `request_id` |
+
+OpenClaw call IDs correlate pre- and post-call hooks when both receive the same call ID. Direct calls in the demo exercise policy and approval. The agent scenario verifies all three events for one write and checks the resulting draft independently.
+
 ## Limitations
 
 - Coverage depends on the OpenClaw dispatch path and enabled plugin. Use OS isolation and OpenClaw tool permissions for execution and filesystem boundaries.
 - PolicyShield evaluates the arguments it receives from OpenClaw. Review any other hooks that can rewrite arguments on the same invocation path. See [OpenClaw tool hook ordering](https://docs.openclaw.ai/plugins/hooks/tool-policy).
 - The post-call hook sends a bounded prefix of the result to the PolicyShield server and logs detected PII types. It runs after the tool and cannot withhold the result from the model.
-- The server's JSONL trace captures verdicts and rule IDs and hashes tool arguments by default. Operator resolution and final tool execution are separate events.
+- Execution records depend on the runtime dispatching a post-call hook with the tool call ID and a result or error. Treat a missing event as an unknown outcome.

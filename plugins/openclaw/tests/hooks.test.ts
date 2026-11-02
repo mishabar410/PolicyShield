@@ -233,6 +233,26 @@ describe("after_tool_call hook", () => {
         vi.restoreAllMocks();
     });
 
+    it("correlates an observed tool outcome with its policy check", async () => {
+        const spy = mockFetch({ verdict: "ALLOW", message: "", pii_types: [] });
+        const { api, hooks } = createMockApi();
+        await plugin.register!(api);
+        const event = { toolName: "read", params: {}, toolCallId: "call-1" };
+        const context = { sessionKey: "s1" };
+
+        await hooks.get("before_tool_call")!.handler(event, context);
+        await hooks.get("after_tool_call")!.handler({ ...event, result: "note" }, context);
+
+        const check = spy.mock.calls.find(([url]) => String(url).endsWith("/check"))!;
+        const observation = spy.mock.calls.find(([url]) => String(url).endsWith("/post-check"))!;
+        const requestId = JSON.parse(check[1]!.body as string).request_id;
+        expect(requestId).toMatch(/^[a-f0-9]{64}$/);
+        expect(JSON.parse(observation[1]!.body as string)).toMatchObject({
+            request_id: requestId,
+            execution_status: "returned",
+        });
+    });
+
     it("sends post-check", async () => {
         const spy = mockFetch({ pii_types: [] });
         const { api, hooks } = createMockApi();

@@ -66,10 +66,7 @@ curl http://localhost:8100/api/v1/constraints
 
 ## Docker
 
-```bash
-docker build -f Dockerfile.server -t policyshield-server .
-docker run -p 8100:8100 -v ./rules.yaml:/app/rules.yaml policyshield-server
-```
+See [Deployment](../deployment.md) for the maintained Compose workflow.
 
 ## Custom FastAPI usage
 

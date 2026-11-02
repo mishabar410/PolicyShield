@@ -1,6 +1,6 @@
 # ⚠️ TIER 3 — MANUAL ONLY
 # Requires LLM_API_KEY and ~5 min build time (no public OpenClaw image).
-# See tests/e2e-openclaw/RESEARCH.md for full rationale.
+# For the model-free Gateway demo, see the repository README.
 #
 # Usage:
 #   export LLM_API_KEY=sk-...

@@ -9,6 +9,7 @@ import yaml
 
 from policyshield.core.exceptions import PolicyShieldParseError
 from policyshield.core.models import (
+    ArgsMatcherConfig,
     OutputRule,
     RuleConfig,
     RuleSet,
@@ -28,6 +29,58 @@ _VALID_WHEN_KEYS = {
     "chain",
     "context",
 }
+_ARG_PREDICATES = {"regex", "eq", "contains", "not_contains"}
+
+
+def parse_argument_matchers(when: dict, rule_id: str, file_path: str | None = None) -> list[ArgsMatcherConfig]:
+    """Resolve legacy regex values and the two explicit forms of argument conditions."""
+    keys = [key for key in ("args", "args_match") if key in when]
+    if not keys:
+        return []
+    if len(keys) > 1:
+        raise PolicyShieldParseError(f"Rule '{rule_id}' must use either when.args or when.args_match", file_path)
+    key = keys[0]
+    conditions = when[key]
+    if key == "args" and isinstance(conditions, list):
+        # Older generated policies used a list of key/pattern records.
+        legacy: dict[str, dict[str, str]] = {}
+        for index, item in enumerate(conditions):
+            if (
+                not isinstance(item, dict)
+                or item.keys() != {"key", "pattern"}
+                or not isinstance(item["key"], str)
+                or not item["key"]
+                or item["key"] in legacy
+                or not isinstance(item["pattern"], str)
+            ):
+                raise PolicyShieldParseError(f"Rule '{rule_id}' invalid legacy when.args[{index}]", file_path)
+            legacy[item["key"]] = {"regex": item["pattern"]}
+        conditions = legacy
+    if not isinstance(conditions, dict):
+        raise PolicyShieldParseError(f"Rule '{rule_id}' when.{key} must be a mapping", file_path)
+
+    matchers = []
+    for field, condition in conditions.items():
+        location = f"Rule '{rule_id}' when.{key}.{field}"
+        if not isinstance(field, str) or not field:
+            raise PolicyShieldParseError(f"{location}: argument name must be a non-empty string", file_path)
+        if isinstance(condition, dict):
+            if condition.keys() == {"predicate", "value"}:
+                predicate, value = condition["predicate"], condition["value"]
+            elif len(condition) == 1:
+                predicate, value = next(iter(condition.items()))
+            else:
+                raise PolicyShieldParseError(f"{location}: specify one operator or 'predicate' and 'value'", file_path)
+        elif isinstance(condition, (str, int, float, bool)):
+            predicate, value = "regex", str(condition)
+        else:
+            raise PolicyShieldParseError(f"{location}: expected a regex scalar or an operator mapping", file_path)
+        if not isinstance(predicate, str) or predicate not in _ARG_PREDICATES:
+            raise PolicyShieldParseError(f"{location}: unknown argument operator {predicate!r}", file_path)
+        if not isinstance(value, str):
+            raise PolicyShieldParseError(f"{location}: '{predicate}' requires a string value", file_path)
+        matchers.append(ArgsMatcherConfig(field=field, predicate=predicate, value=value))
+    return matchers
 
 
 def parse_sanitizer_config(data: dict) -> dict | None:
@@ -115,6 +168,7 @@ def _parse_rule(raw: dict, file_path: str | None = None) -> RuleConfig:
     if not when and "tool" in raw:
         when = {"tool": raw["tool"]}
     when = _validated_when(when, raw["id"], file_path)
+    parse_argument_matchers(when, raw["id"], file_path)
 
     # Extract chain from 'when' clause (YAML: when.chain) or top-level
     # Use pop on the COPY — original raw dict stays intact

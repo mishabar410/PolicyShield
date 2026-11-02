@@ -44,8 +44,10 @@ rules:
     when:
       tool: <tool-pattern>           # glob pattern, e.g. "file.*"
       args:                           # optional argument conditions
-        key: value
-        key: "!value"                 # negation
+        key:
+          eq: "value"
+        another_key:
+          not_contains: "value"
       context:                        # optional context conditions
         user_role: admin
         environment: production

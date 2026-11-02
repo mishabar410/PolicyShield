@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import type {
     OpenClawPluginApi,
@@ -17,6 +18,11 @@ export { PolicyShieldClient } from "./client.js";
 
 // Re-export SDK types that consumers may need
 export type { OpenClawPluginApi, OpenClawPluginDefinition } from "./openclaw-plugin-sdk.js";
+
+function auditRequestId(session: string, callId?: string): string | undefined {
+    if (!callId) return undefined;
+    return createHash("sha256").update(JSON.stringify([session, callId])).digest("hex");
+}
 
 /**
  * PolicyShield plugin for OpenClaw.
@@ -77,10 +83,12 @@ const plugin: OpenClawPluginDefinition = {
                 ctx: PluginHookToolContext,
             ): Promise<PluginHookBeforeToolCallResult | void> => {
                 try {
+                    const sessionId = ctx.sessionKey ?? "default";
                     const verdict = await client.check({
                         tool_name: event.toolName ?? "",
                         args: event.params ?? {},
-                        session_id: ctx.sessionKey ?? "default",
+                        session_id: sessionId,
+                        request_id: auditRequestId(sessionId, event.toolCallId ?? ctx.toolCallId),
                         sender: ctx.agentId,
                     });
 
@@ -123,6 +131,7 @@ const plugin: OpenClawPluginDefinition = {
                 ctx: PluginHookToolContext,
             ): Promise<void> => {
                 try {
+                    const sessionId = ctx.sessionKey ?? "default";
                     const resultStr =
                         typeof event.result === "string"
                             ? event.result.slice(0, maxResultBytes)
@@ -131,7 +140,9 @@ const plugin: OpenClawPluginDefinition = {
                         tool_name: event.toolName ?? "",
                         args: event.params ?? {},
                         result: resultStr,
-                        session_id: ctx.sessionKey ?? "default",
+                        session_id: sessionId,
+                        request_id: auditRequestId(sessionId, event.toolCallId ?? ctx.toolCallId),
+                        execution_status: event.error ? "error" : event.result !== undefined ? "returned" : undefined,
                     });
                     if (postResult && postResult.pii_types.length > 0) {
                         log.warn(

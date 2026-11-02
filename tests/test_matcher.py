@@ -1,11 +1,58 @@
 """Tests for matcher engine."""
 
+import pytest
+
+from policyshield.core.exceptions import PolicyShieldParseError
 from policyshield.core.models import RuleConfig, RuleSet, Severity, Verdict
+from policyshield.core.parser import parse_rules_from_string
 from policyshield.shield.matcher import CompiledRule, MatcherEngine
 
 
 def make_ruleset(rules: list[RuleConfig]) -> RuleSet:
     return RuleSet(shield_name="test", version=1, rules=rules)
+
+
+@pytest.mark.parametrize(
+    "condition", ["{unknown: text}", "{eq: a, contains: b}", "{predicate: regex}", "[]", "{eq: 1}"]
+)
+def test_yaml_rejects_malformed_argument_condition(condition):
+    with pytest.raises(PolicyShieldParseError, match=r"demo.*when\.args_match\.name"):
+        parse_rules_from_string(
+            f"rules:\n  - id: demo\n    when:\n      args_match:\n        name: {condition}\n    then: block"
+        )
+
+
+def test_programmatic_rules_reject_unknown_argument_operator():
+    rule = RuleConfig(id="demo", when={"args": {"name": {"predicate": "unknown", "value": "a"}}})
+    with pytest.raises(PolicyShieldParseError, match=r"demo.*when\.args\.name.*unknown"):
+        MatcherEngine(make_ruleset([rule]))
+
+
+def test_legacy_generated_argument_conditions_keep_their_regex_meaning():
+    ruleset = parse_rules_from_string(
+        'rules:\n  - id: demo\n    when:\n      tool: read\n      args:\n        - key: folder\n          pattern: "^public$"'
+    )
+    matcher = MatcherEngine(ruleset)
+    assert matcher.find_best_match("read", {"folder": "public"}) is not None
+    assert matcher.find_best_match("read", {"folder": "other"}) is None
+
+
+def test_literal_argument_operators_do_not_compile_regex():
+    rule = RuleConfig(
+        id="demo",
+        when={
+            "tool": "read",
+            "args": {
+                "name": {
+                    "eq": "draft[",
+                },
+                "folder": {"not_contains": "private["},
+            },
+        },
+    )
+    matcher = MatcherEngine(make_ruleset([rule]))
+    assert matcher.find_best_match("read", {"name": "draft[", "folder": "public"}) is not None
+    assert matcher.find_best_match("read", {"name": "draft[", "folder": "private["}) is None
 
 
 class TestCompiledRule:

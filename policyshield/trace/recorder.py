@@ -176,10 +176,24 @@ class TraceRecorder:
         if approval_info:
             entry["approval"] = approval_info
 
+        self._record(entry)
+
+    def record_event(self, event: str, **fields: str | None) -> None:
+        """Append a lifecycle event to a recorder dedicated to audit events."""
+        self._record(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "event": event,
+                **{name: value for name, value in fields.items() if value is not None},
+            }
+        )
+
+    def _record(self, entry: dict[str, Any]) -> None:
         with self._lock:
+            if self._closed:
+                return
             self._buffer.append(entry)
             self._record_count += 1
-
             if len(self._buffer) >= self._batch_size:
                 self._flush_unlocked()
 

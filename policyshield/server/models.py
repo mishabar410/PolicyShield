@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -54,6 +56,8 @@ class PostCheckRequest(BaseModel):
     args: dict = {}
     result: str = Field(default="", max_length=1_000_000)
     session_id: str = Field(default="default", min_length=1, max_length=256)
+    request_id: str | None = Field(default=None, max_length=128)
+    execution_status: Literal["returned", "error"] | None = None
 
 
 class PostCheckResponse(BaseModel):

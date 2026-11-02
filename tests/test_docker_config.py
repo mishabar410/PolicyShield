@@ -43,13 +43,12 @@ class TestDockerCompose:
         data = yaml.safe_load(COMPOSE_FILE.read_text())
         assert "policyshield" in data["services"]
 
-    def test_has_lint_service(self):
-        data = yaml.safe_load(COMPOSE_FILE.read_text())
-        assert "lint" in data["services"]
-
-    def test_has_test_service(self):
-        data = yaml.safe_load(COMPOSE_FILE.read_text())
-        assert "test" in data["services"]
+    def test_default_stack_has_one_loopback_server_with_auth(self):
+        services = yaml.safe_load(COMPOSE_FILE.read_text())["services"]
+        assert list(services) == ["policyshield"]
+        service = services["policyshield"]
+        assert service["ports"][0].startswith("127.0.0.1:")
+        assert {"POLICYSHIELD_API_TOKEN", "POLICYSHIELD_ADMIN_TOKEN"} <= set(service["environment"])
 
 
 DOCKERFILE_SERVER = ROOT / "Dockerfile.server"
@@ -72,13 +71,3 @@ class TestDockerfileServer:
         """Dockerfile.server contains a HEALTHCHECK instruction."""
         content = DOCKERFILE_SERVER.read_text()
         assert "HEALTHCHECK" in content
-
-
-class TestComposeServerService:
-    def test_compose_has_policyshield_server_service(self):
-        """docker-compose.yml contains policyshield-server service."""
-        data = yaml.safe_load(COMPOSE_FILE.read_text())
-        assert "policyshield-server" in data["services"]
-        service = data["services"]["policyshield-server"]
-        assert service["build"]["dockerfile"] == "Dockerfile.server"
-        assert "8100:8100" in service["ports"]

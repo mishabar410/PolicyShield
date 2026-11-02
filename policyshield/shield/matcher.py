@@ -13,6 +13,7 @@ from policyshield.core.models import (
     Severity,
     Verdict,
 )
+from policyshield.core.parser import parse_argument_matchers
 from policyshield.shield.context import ContextEvaluator
 
 # Maximum length for regex patterns to prevent ReDoS
@@ -28,7 +29,7 @@ class CompiledRule:
 
     rule: RuleConfig
     tool_pattern: re.Pattern | None = None
-    arg_patterns: list[tuple[str, str, re.Pattern, str]] = field(default_factory=list)
+    arg_patterns: list[tuple[str, str, re.Pattern | None, str]] = field(default_factory=list)
     sender_pattern: re.Pattern | None = None
     context_conditions: dict | None = None
     # Issue #24: Pre-compiled chain conditions
@@ -71,36 +72,16 @@ class CompiledRule:
                         )
                     compiled.tool_pattern = re.compile(f"^{tool_str}$")
 
-        # Compile argument matchers (support both 'args' and 'args_match')
-        args = when.get("args") or when.get("args_match") or {}
-        if isinstance(args, dict):
-            for field_name, condition in args.items():
-                if isinstance(condition, dict):
-                    # Support shorthand: {regex: "..."} or {eq: "..."}
-                    if "predicate" in condition:
-                        predicate = condition["predicate"]
-                        value = condition.get("value", "")
-                    elif "regex" in condition:
-                        predicate = "regex"
-                        value = condition["regex"]
-                    elif "eq" in condition:
-                        predicate = "eq"
-                        value = condition["eq"]
-                    elif "contains" in condition:
-                        predicate = "contains"
-                        value = condition["contains"]
-                    else:
-                        predicate = "regex"
-                        value = str(next(iter(condition.values()), ""))
-                else:
-                    predicate = "regex"
-                    value = str(condition)
-                if len(value) > MAX_PATTERN_LENGTH:
+        for matcher in parse_argument_matchers(when, rule.id):
+            pattern = None
+            if matcher.predicate == "regex":
+                if len(matcher.value) > MAX_PATTERN_LENGTH:
                     raise ValueError(
-                        f"Regex pattern for field '{field_name}' in rule "
+                        f"Regex pattern for field '{matcher.field}' in rule "
                         f"'{rule.id}' exceeds {MAX_PATTERN_LENGTH} characters"
                     )
-                compiled.arg_patterns.append((field_name, predicate, re.compile(value), value))
+                pattern = re.compile(matcher.value)
+            compiled.arg_patterns.append((matcher.field, matcher.predicate, pattern, matcher.value))
 
         # Compile sender pattern
         sender = when.get("sender")
@@ -254,7 +235,7 @@ class MatcherEngine:
             if arg_value is None:
                 return False
             arg_str = str(arg_value)
-            if predicate == "regex":
+            if pattern is not None:
                 if not pattern.search(arg_str):
                     return False
             elif predicate == "eq":
@@ -265,10 +246,6 @@ class MatcherEngine:
                     return False
             elif predicate == "not_contains":
                 if raw_value in arg_str:
-                    return False
-            else:
-                # Unknown predicate — treat as regex
-                if not pattern.search(arg_str):
                     return False
 
         # Check session state conditions
