@@ -2,24 +2,177 @@
 
 import asyncio
 import json
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from policyshield.approval.memory import InMemoryBackend
+from policyshield.core.exceptions import PolicyShieldError
 from policyshield.core.models import (
     PostCheckResult,
     RuleConfig,
     RuleSet,
     ShieldMode,
+    TaintChainConfig,
     Verdict,
 )
 from policyshield.shield.async_engine import AsyncShieldEngine
+from policyshield.shield.budget import BudgetConfig, BudgetTracker
 from policyshield.shield.rate_limiter import RateLimitConfig, RateLimiter
 from policyshield.trace.recorder import TraceRecorder
 
 
 def make_ruleset(rules: list[RuleConfig]) -> RuleSet:
     return RuleSet(shield_name="test", version=1, rules=rules)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_open", [False, True])
+async def test_check_errors_respect_failure_mode(block_exec_rules, monkeypatch, fail_open):
+    monkeypatch.delenv("POLICYSHIELD_FAIL_MODE", raising=False)
+    engine = AsyncShieldEngine(block_exec_rules, fail_open=fail_open)
+    check = AsyncMock(side_effect=asyncio.TimeoutError)
+    monkeypatch.setattr(engine, "_do_check", check)
+    timed_out = await engine.check("exec")
+    assert timed_out.verdict is (Verdict.ALLOW if fail_open else Verdict.BLOCK)
+    assert timed_out.message == "Check timed out"
+
+    check.side_effect = RuntimeError("evaluation failed")
+    if fail_open:
+        assert (await engine.check("exec")).verdict is Verdict.ALLOW
+    else:
+        with pytest.raises(PolicyShieldError, match="evaluation failed"):
+            await engine.check("exec")
+
+
+@pytest.mark.asyncio
+async def test_post_check_timeout_records_once(block_exec_rules, monkeypatch):
+    engine = AsyncShieldEngine(block_exec_rules)
+    monkeypatch.setattr(engine, "_engine_timeout", 0.1)
+    release = threading.Event()
+    finished = threading.Event()
+
+    def finish(result, *_args):
+        release.wait(timeout=2)
+        finished.set()
+        return result
+
+    post_check = Mock(side_effect=finish)
+    monkeypatch.setattr(engine, "_apply_post_check", post_check)
+    try:
+        assert (await engine.check("exec")).verdict is Verdict.BLOCK
+        assert not finished.is_set()
+        await asyncio.sleep(0.02)
+        post_check.assert_called_once()
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 1)
+
+
+@pytest.mark.asyncio
+async def test_shadow_policy_records_without_overriding_active_policy(block_exec_rules, tmp_path):
+    shadow = make_ruleset([RuleConfig(id="preview-allow", when={"tool": "exec"}, then=Verdict.ALLOW)])
+    with TraceRecorder(tmp_path, batch_size=1) as tracer:
+        engine = AsyncShieldEngine(block_exec_rules, trace_recorder=tracer)
+        engine.set_shadow_rules(shadow)
+        assert (await engine.check("exec")).verdict is Verdict.BLOCK
+
+    entries = [json.loads(line) for path in tmp_path.glob("*.jsonl") for line in path.read_text().splitlines()]
+    assert {(entry["rule_id"], entry["verdict"]) for entry in entries} == {
+        ("__shadow__preview-allow", "ALLOW"),
+        ("block-exec", "BLOCK"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_plugin_hooks_observe_the_verdict(block_exec_rules, monkeypatch):
+    from policyshield import plugins
+
+    pre_check = Mock(side_effect=RuntimeError("optional observer failed"))
+    post_check = Mock()
+    monkeypatch.setattr(plugins, "get_pre_check_hooks", lambda: [pre_check])
+    monkeypatch.setattr(plugins, "get_post_check_hooks", lambda: [post_check])
+    engine = AsyncShieldEngine(block_exec_rules)
+    result = await engine.check("exec", session_id="demo-session")
+    assert result.verdict is Verdict.BLOCK
+    pre_check.assert_called_once_with(tool_name="exec", args={}, session_id="demo-session", sender=None)
+    post_check.assert_called_once_with(tool_name="exec", args={}, session_id="demo-session", result=result)
+
+
+@pytest.mark.asyncio
+async def test_detector_can_block_a_call_before_matching(block_exec_rules, monkeypatch):
+    from policyshield import plugins
+
+    detector = Mock(return_value=plugins.DetectorResult(detected=True, message="Restricted demo tool"))
+    monkeypatch.setattr(plugins, "get_detectors", lambda: {"workspace": detector})
+    engine = AsyncShieldEngine(block_exec_rules)
+    result = await engine.check("read")
+    assert result.verdict is Verdict.BLOCK
+    assert result.rule_id == "__plugin__workspace"
+    detector.assert_called_once_with(tool_name="read", args={})
+
+
+@pytest.mark.asyncio
+async def test_sensitive_output_blocks_outgoing_calls_for_the_same_session():
+    rules = RuleSet(
+        shield_name="notes",
+        version=1,
+        rules=[],
+        taint_chain=TaintChainConfig(enabled=True, outgoing_tools=["send_message"]),
+    )
+    engine = AsyncShieldEngine(rules)
+    await engine.post_check("read_note", "Contact: test@example.com", session_id="review")
+    result = await engine.check("send_message", {"text": "Draft summary"}, session_id="review")
+    assert result.verdict is Verdict.BLOCK
+    assert result.rule_id == "__pii_taint__"
+    assert (await engine.check("send_message", session_id="other")).verdict is Verdict.ALLOW
+
+
+@pytest.mark.asyncio
+async def test_budget_is_enforced_after_a_call_in_the_same_session():
+    tracker = BudgetTracker(BudgetConfig(max_per_session=0.005), tool_costs={"read_note": 0.003})
+    engine = AsyncShieldEngine(make_ruleset([]), budget_tracker=tracker)
+    assert (await engine.check("read_note", session_id="demo")).verdict is Verdict.ALLOW
+    result = await engine.check("read_note", session_id="demo")
+    assert result.verdict is Verdict.BLOCK
+    assert result.rule_id == "__budget__"
+
+
+@pytest.mark.asyncio
+async def test_approval_policy_blocks_without_an_approval_backend(approve_rules):
+    engine = AsyncShieldEngine(approve_rules)
+    result = await engine.check("delete_user")
+    assert result.verdict is Verdict.BLOCK
+    assert result.approval_id is None
+    assert "approval backend" in result.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_open", [False, True])
+async def test_matcher_failure_respects_failure_mode(block_exec_rules, monkeypatch, fail_open):
+    monkeypatch.delenv("POLICYSHIELD_FAIL_MODE", raising=False)
+    engine = AsyncShieldEngine(block_exec_rules, fail_open=fail_open)
+    monkeypatch.setattr(engine._matcher, "find_best_match", Mock(side_effect=RuntimeError("matcher unavailable")))
+    result = await engine.check("exec")
+    assert result.verdict is (Verdict.ALLOW if fail_open else Verdict.BLOCK)
+    assert result.rule_id == (None if fail_open else "__error__")
+
+
+@pytest.mark.asyncio
+async def test_optional_llm_guard_can_block_an_unmatched_call(block_exec_rules):
+    analyze = AsyncMock(return_value=SimpleNamespace(is_threat=True, risk_score=0.9, explanation="review needed"))
+    guard = SimpleNamespace(enabled=True, risk_threshold=0.8, analyze=analyze)
+    engine = AsyncShieldEngine(block_exec_rules, llm_guard=guard)
+
+    assert (await engine.check("exec")).rule_id == "block-exec"
+    analyze.assert_not_awaited()
+
+    result = await engine.check("read_note")
+    assert result.verdict is Verdict.BLOCK
+    assert result.rule_id == "__llm_guard__"
+    analyze.assert_awaited_once_with("read_note", {})
 
 
 @pytest.fixture

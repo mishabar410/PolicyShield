@@ -44,7 +44,7 @@ INTEGRATION_SPEC.md
 *.docx
 *.doc
 /nanobot/
-demo.py
+/demo.py
 demo_traces/
 .gemini/
 .antigravityignore

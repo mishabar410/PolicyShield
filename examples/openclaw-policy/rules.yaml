@@ -1,0 +1,31 @@
+shield_name: workspace-policy-demo
+version: 1
+default_verdict: block
+
+rules:
+  - id: read-public-note
+    when:
+      tool: demo_note
+      args_match:
+        action: { eq: read }
+        note: { eq: public }
+    then: allow
+    message: The public workspace note may be read.
+
+  - id: block-private-note
+    when:
+      tool: demo_note
+      args_match:
+        action: { eq: read }
+        note: { eq: private }
+    then: block
+    message: The private workspace note is outside the agent's remit.
+
+  - id: approve-draft-update
+    when:
+      tool: demo_note
+      args_match:
+        action: { eq: update }
+        note: { eq: draft }
+    then: approve
+    message: Changing the shared draft requires operator approval.

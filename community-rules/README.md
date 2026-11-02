@@ -38,7 +38,7 @@ rules:
   # Copy relevant rules from community packs
 ```
 
-> **Note:** Rule composition (`include:` / `extends:`) is on the [roadmap](../ROADMAP.md) for v1.0.
+Use `include:` to load additional policy files and `extends:` to inherit a rule. Validate the composed policy before use.
 
 ## Customization
 

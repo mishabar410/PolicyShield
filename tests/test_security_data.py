@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import time
 
-from policyshield.core.models import Verdict
+import pytest
+
+from policyshield.approval.memory import InMemoryBackend
+from policyshield.core.models import RuleConfig, RuleSet, Verdict
 from policyshield.server.app import create_app
 from policyshield.shield.async_engine import AsyncShieldEngine
 from policyshield.trace.recorder import TraceRecorder
@@ -110,6 +114,83 @@ class TestAdminTokenSeparation:
             headers={"Authorization": "Bearer api-secret"},
         )
         assert resp.status_code != 403
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("POST", "kill"),
+            ("POST", "resume"),
+            ("POST", "clear-taint"),
+            ("GET", "pending-approvals"),
+            ("POST", "respond-approval"),
+            ("POST", "compile"),
+            ("POST", "compile-and-apply"),
+        ],
+    )
+    def test_operator_routes_require_admin_token(self, tmp_path, monkeypatch, method, path):
+        client, _ = _make_client(
+            tmp_path, monkeypatch, POLICYSHIELD_API_TOKEN="runtime", POLICYSHIELD_ADMIN_TOKEN="operator"
+        )
+        response = client.request(method, f"/api/v1/{path}", headers={"Authorization": "Bearer runtime"}, json={})
+        assert response.status_code == 403
+
+    def test_only_admin_token_configured_does_not_leave_runtime_open(self, tmp_path, monkeypatch):
+        client, _ = _make_client(tmp_path, monkeypatch, POLICYSHIELD_ADMIN_TOKEN="operator")
+        payload = {"tool_name": "read"}
+        assert client.post("/api/v1/check", json=payload).status_code == 401
+        response = client.post("/api/v1/check", json=payload, headers={"Authorization": "Bearer operator"})
+        assert response.status_code == 200
+
+    def test_operator_resolves_pending_approval_and_runtime_can_poll(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("POLICYSHIELD_API_TOKEN", "runtime")
+        monkeypatch.setenv("POLICYSHIELD_ADMIN_TOKEN", "operator")
+        rules = RuleSet(
+            shield_name="approval-test",
+            version=1,
+            rules=[RuleConfig(id="review-edit", when={"tool": "edit"}, then=Verdict.APPROVE)],
+        )
+        backend = InMemoryBackend()
+        engine = AsyncShieldEngine(rules, approval_backend=backend)
+        runtime = {"Authorization": "Bearer runtime"}
+        operator = {"Authorization": "Bearer operator"}
+        with TraceRecorder(tmp_path) as audit, TestClient(create_app(engine, audit_recorder=audit)) as client:
+            response = client.post("/api/v1/check", json={"tool_name": "edit", "request_id": "edit-1"}, headers=runtime)
+            assert response.status_code == 200
+            assert response.json()["verdict"] == "APPROVE"
+            approval_id = response.json()["approval_id"]
+            queue = client.get("/api/v1/pending-approvals", headers=operator)
+            assert [item["approval_id"] for item in queue.json()["approvals"]] == [approval_id]
+
+            decision = {"approval_id": approval_id, "approved": True, "responder": "reviewer"}
+            assert client.post("/api/v1/respond-approval", json=decision, headers=runtime).status_code == 403
+            assert client.post("/api/v1/respond-approval", json=decision, headers=operator).status_code == 200
+
+            status = client.post("/api/v1/check-approval", json={"approval_id": approval_id}, headers=runtime)
+            assert status.json()["status"] == "approved"
+            assert client.get("/api/v1/pending-approvals", headers=operator).json()["approvals"] == []
+
+            observed = client.post(
+                "/api/v1/post-check",
+                json={
+                    "tool_name": "edit",
+                    "request_id": "edit-1",
+                    "execution_status": "returned",
+                    "result": "Updated test draft text",
+                },
+                headers=runtime,
+            )
+            assert observed.status_code == 200
+
+        contents = next(tmp_path.glob("trace_*.jsonl")).read_text()
+        assert "Updated test draft text" not in contents
+        policy, approval, execution = map(json.loads, contents.splitlines())
+        assert policy["event"] == "policy_decision"
+        assert policy["approval_id"] == approval["approval_id"] == approval_id
+        assert approval["event"] == "approval_observed"
+        assert approval["status"] == "approved"
+        assert execution["event"] == "execution_observed"
+        assert execution["status"] == "returned"
+        assert policy["request_id"] == execution["request_id"] == "edit-1"
 
 
 # ── Prompt 323: Error Scrub ──────────────────────────────────────

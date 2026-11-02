@@ -28,8 +28,8 @@ rules:
     when:
       tool: "tool_name"       # exact name or regex
       args:                    # optional argument matchers
-        - key: "param_name"
-          pattern: "regex_pattern"
+        param_name:
+          regex: "regex_pattern"
       sender: "agent_name"    # optional
       chain:                  # optional temporal conditions
         - tool: "previous_tool"

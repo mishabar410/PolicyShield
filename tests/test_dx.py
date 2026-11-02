@@ -189,49 +189,6 @@ class TestSettings:
         assert s.port == 9090
 
 
-# ── Prompt 359: Idempotency ──────────────────────────────────────
-
-
-class TestIdempotency:
-    def test_cache_set_get(self):
-        from policyshield.server.idempotency import IdempotencyCache
-
-        cache = IdempotencyCache()
-        cache.set("k1", {"verdict": "ALLOW"})
-        assert cache.get("k1") == {"verdict": "ALLOW"}
-
-    def test_cache_miss(self):
-        from policyshield.server.idempotency import IdempotencyCache
-
-        cache = IdempotencyCache()
-        assert cache.get("nonexistent") is None
-
-    def test_cache_max_size(self):
-        from policyshield.server.idempotency import IdempotencyCache
-
-        cache = IdempotencyCache(max_size=2)
-        cache.set("a", {"v": 1})
-        cache.set("b", {"v": 2})
-        cache.set("c", {"v": 3})
-        assert cache.get("a") is None  # Evicted
-        assert cache.get("c") == {"v": 3}
-
-    def test_idempotency_header(self, tmp_path):
-        client, _ = _make_client(tmp_path)
-        headers = {"x-idempotency-key": "test-key-1"}
-        r1 = client.post(
-            "/api/v1/check",
-            json={"tool_name": "test"},
-            headers=headers,
-        )
-        r2 = client.post(
-            "/api/v1/check",
-            json={"tool_name": "test"},
-            headers=headers,
-        )
-        assert r1.json()["verdict"] == r2.json()["verdict"]
-
-
 # ── Prompt 360: Examples ─────────────────────────────────────────
 
 

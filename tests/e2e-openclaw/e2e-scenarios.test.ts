@@ -30,7 +30,7 @@ const registerPlugin_ = pluginModule.register!.bind(pluginModule);
 type PluginHookName =
     | "before_tool_call"
     | "after_tool_call"
-    | "before_agent_start";
+    | "before_prompt_build";
 
 type HookRegistration = {
     hookName: PluginHookName;

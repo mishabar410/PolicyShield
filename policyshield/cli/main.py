@@ -154,7 +154,7 @@ def app(args: list[str] | None = None) -> int:
     server_parser = subparsers.add_parser("server", help="Start PolicyShield HTTP server")
     server_parser.add_argument("--rules", required=True, help="Path to YAML rules file or directory")
     server_parser.add_argument("--port", type=int, default=8100, help="Server port (default: 8100)")
-    server_parser.add_argument("--host", default="0.0.0.0", help="Server host (default: 0.0.0.0)")
+    server_parser.add_argument("--host", default="127.0.0.1", help="Server host (default: 127.0.0.1)")
     server_parser.add_argument(
         "--mode",
         choices=["enforce", "audit", "disabled"],
@@ -495,11 +495,13 @@ def _cmd_server(parsed: argparse.Namespace) -> int:
     from policyshield.trace.recorder import TraceRecorder
 
     trace_dir = os.environ.get("POLICYSHIELD_TRACE_DIR", "./traces")
-    trace_recorder = TraceRecorder(trace_dir)
+    trace_privacy = os.environ.get("POLICYSHIELD_TRACE_PRIVACY", "true").lower() in ("1", "true")
+    trace_recorder = TraceRecorder(trace_dir, privacy_mode=trace_privacy)
 
     engine = AsyncShieldEngine(
         rules=rules_path,
         mode=mode,
+        fail_open=False,
         approval_backend=approval_backend,
         sanitizer=sanitizer,
         trace_recorder=trace_recorder,
@@ -540,8 +542,9 @@ def _cmd_server(parsed: argparse.Namespace) -> int:
         print("❌ Both --tls-cert and --tls-key required", file=sys.stderr)
         return 1
 
-    app = create_app(engine, enable_watcher=parsed.reload)
-    uvicorn.run(app, **uvicorn_kwargs)
+    with TraceRecorder(Path(trace_dir) / "audit", batch_size=1) as audit:
+        app = create_app(engine, enable_watcher=parsed.reload, audit_recorder=audit)
+        uvicorn.run(app, **uvicorn_kwargs)
     return 0
 
 
@@ -1250,6 +1253,14 @@ async def _generate_ai(args: argparse.Namespace) -> int:
 
 def _output_yaml(yaml_text: str, output_path: str | None, **info: object) -> int:
     """Output YAML to file or stdout."""
+    from policyshield.core.parser import parse_rules_from_string
+
+    try:
+        rule_set = parse_rules_from_string(yaml_text)
+    except PolicyShieldParseError as exc:
+        print(f"✗ Invalid generated rules: {exc}", file=sys.stderr)
+        return 1
+
     if output_path:
         _write_file(str(output_path), yaml_text)
         print(f"✅ Rules saved to: {output_path}")
@@ -1261,10 +1272,6 @@ def _output_yaml(yaml_text: str, output_path: str | None, **info: object) -> int
     else:
         print(yaml_text)
 
-    # Validate output
-    from policyshield.core.parser import parse_rules_from_string
-
-    rule_set = parse_rules_from_string(yaml_text)
     print(f"\n✅ Valid: {len(rule_set.rules)} rule(s) parsed successfully")
     return 0
 

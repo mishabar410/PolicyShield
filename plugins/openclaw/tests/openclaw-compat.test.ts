@@ -4,7 +4,7 @@
  * This test replicates the EXACT behavior of OpenClaw's plugin system:
  *   1. loader.ts → resolvePluginModuleExport(): resolves default export, calls register/activate
  *   2. registry.ts → createApi(): builds the OpenClawPluginApi with `on()` 
- *   3. hooks.ts → runBeforeToolCall/runAfterToolCall/runBeforeAgentStart: dispatches hooks
+ *   3. hooks.ts → runBeforeToolCall/runAfterToolCall/runBeforePromptBuild: dispatches hooks
  *
  * The patterns below are copied from the real OpenClaw source code (Feb 2026).
  * If this test passes, our plugin will load and work in a real OpenClaw instance.
@@ -20,7 +20,7 @@ import pluginModule from "../src/index.js";
 // ─── Types mirroring OpenClaw's internal structures ─────────────────────────
 
 type PluginHookName =
-    | "before_agent_start"
+    | "before_prompt_build"
     | "agent_end"
     | "before_compaction"
     | "after_compaction"
@@ -92,7 +92,7 @@ function createOpenClawPluginApi(hooks: HookRegistration[], pluginConfig?: Recor
         description: "test",
         source: "/test/policyshield",
         config: {},            // OpenClawConfig — we don't use it
-        pluginConfig,          // This is what api.pluginConfig provides
+        pluginConfig: { inject_constraints: true, ...pluginConfig },
         runtime: { version: "2026.2.13" },
         logger: {
             debug: vi.fn(),
@@ -180,13 +180,13 @@ async function runAfterToolCall(
     await Promise.all(matching.map((h) => h.handler(event, ctx)));
 }
 
-/** Replicates hooks.ts runBeforeAgentStart — sequential, merging results */
-async function runBeforeAgentStart(
+/** Replicates hooks.ts runBeforePromptBuild — sequential, merging results */
+async function runBeforePromptBuild(
     hooks: HookRegistration[],
     event: { prompt: string; messages?: unknown[] },
     ctx: { agentId?: string; sessionKey?: string; sessionId?: string; workspaceDir?: string; messageProvider?: string },
 ): Promise<{ systemPrompt?: string; prependContext?: string } | undefined> {
-    const matching = getHooksForName(hooks, "before_agent_start");
+    const matching = getHooksForName(hooks, "before_prompt_build");
     let result: { systemPrompt?: string; prependContext?: string } | undefined;
 
     for (const hook of matching) {
@@ -307,7 +307,6 @@ describe("OpenClaw Compatibility Integration", () => {
             expect(definition).toBeDefined();
             expect(definition!.id).toBe("policyshield");
             expect(definition!.name).toBe("PolicyShield");
-            expect(definition!.version).toBe("0.9.0");
             expect(register).toBeTypeOf("function");
         });
 
@@ -322,7 +321,7 @@ describe("OpenClaw Compatibility Integration", () => {
     });
 
     describe("Step 2: Plugin Registration (replicating registry.ts createApi)", () => {
-        it("register() hooks into before_tool_call, after_tool_call, before_agent_start", async () => {
+        it("register() hooks into before_tool_call, after_tool_call, before_prompt_build", async () => {
             const hooks: HookRegistration[] = [];
             const api = createOpenClawPluginApi(hooks, { url: serverUrl });
 
@@ -337,13 +336,13 @@ describe("OpenClaw Compatibility Integration", () => {
             const hookNames = hooks.map((h) => h.hookName);
             expect(hookNames).toContain("before_tool_call");
             expect(hookNames).toContain("after_tool_call");
-            expect(hookNames).toContain("before_agent_start");
+            expect(hookNames).toContain("before_prompt_build");
             expect(hooks.length).toBe(3);
 
             // Verify priorities match what we expect
             const btc = hooks.find((h) => h.hookName === "before_tool_call");
             const atc = hooks.find((h) => h.hookName === "after_tool_call");
-            const bas = hooks.find((h) => h.hookName === "before_agent_start");
+            const bas = hooks.find((h) => h.hookName === "before_prompt_build");
             expect(btc!.priority).toBe(100);
             expect(atc!.priority).toBe(100);
             expect(bas!.priority).toBe(50);
@@ -440,8 +439,8 @@ describe("OpenClaw Compatibility Integration", () => {
             );
         });
 
-        it("runBeforeAgentStart injects policy constraints as prependContext", async () => {
-            const result = await runBeforeAgentStart(
+        it("runBeforePromptBuild injects policy constraints as prependContext", async () => {
+            const result = await runBeforePromptBuild(
                 hooks,
                 { prompt: "You are a helpful assistant" },
                 { agentId: "test-agent", sessionKey: "sess-1" },

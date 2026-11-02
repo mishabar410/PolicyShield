@@ -21,7 +21,6 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
 from policyshield import __version__
-from policyshield.server.idempotency import IdempotencyCache
 from policyshield.server.metrics import MetricsCollector
 
 from policyshield.server.models import (
@@ -48,6 +47,7 @@ from policyshield.server.models import (
     StatusResponse,
 )
 from policyshield.shield.async_engine import AsyncShieldEngine
+from policyshield.trace.recorder import TraceRecorder
 
 
 def _rules_hash(engine: AsyncShieldEngine) -> str:
@@ -94,38 +94,40 @@ def _get_cached_tokens() -> tuple[str | None, str | None]:
     return _CACHED_API_TOKEN, _CACHED_ADMIN_TOKEN
 
 
-async def verify_token(request: Request) -> None:
-    """Verify Bearer token if POLICYSHIELD_API_TOKEN is set.
-
-    Health endpoint is always public (for Docker/K8s healthchecks).
-    Admin endpoints (/reload, /kill-switch) require ADMIN_TOKEN if set.
-    When no token is configured, all endpoints are open (dev mode).
-    """
-    api_token, admin_token = _get_cached_tokens()
-
-    admin_paths = ("/api/v1/reload", "/api/v1/kill")
-    is_admin = any(request.url.path.startswith(p) for p in admin_paths)
-
-    if is_admin:
-        required = admin_token or api_token  # Fallback to API token
-    else:
-        required = api_token
-
+def _require_token(request: Request, required: str | None) -> None:
     if required is None:
         return  # No auth configured
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer token")
-    if not hmac.compare_digest(auth_header[7:], required):
+    if not hmac.compare_digest(auth_header[7:].encode("utf-8"), required.encode("utf-8")):
         raise HTTPException(status_code=403, detail="Invalid token")
 
 
-def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastAPI:
+async def verify_token(request: Request) -> None:
+    """Authenticate tool checks using the runtime token or the sole configured token."""
+    api_token, admin_token = _get_cached_tokens()
+    _require_token(request, api_token or admin_token)
+
+
+async def verify_admin_token(request: Request) -> None:
+    """Authenticate policy changes and human approval using the operator token."""
+    api_token, admin_token = _get_cached_tokens()
+    _require_token(request, admin_token or api_token)
+
+
+def create_app(
+    engine: AsyncShieldEngine,
+    enable_watcher: bool = False,
+    *,
+    audit_recorder: TraceRecorder | None = None,
+) -> FastAPI:
     """Create a FastAPI application wired to the given AsyncShieldEngine.
 
     Args:
         engine: A configured AsyncShieldEngine instance.
         enable_watcher: If True, start/stop rule file watcher with the app lifecycle.
+        audit_recorder: Optional recorder for correlated HTTP lifecycle events.
 
     Returns:
         A FastAPI app with /check, /post-check, /health, /constraints, /reload endpoints.
@@ -161,6 +163,8 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
         await asyncio.sleep(1)  # Brief drain window
         if engine._tracer:
             engine._tracer.flush()
+        if audit_recorder:
+            audit_recorder.flush()
         if (
             hasattr(engine, "_approval_backend")
             and engine._approval_backend
@@ -425,18 +429,11 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
         return JSONResponse(status_code=422, content=detail)
 
     auth = [Depends(verify_token)]
-
-    _idem_cache = IdempotencyCache()
+    admin_auth = [Depends(verify_admin_token)]
 
     @app.post("/api/v1/check", response_model=CheckResponse, dependencies=auth)
-    async def check(req: CheckRequest, request: Request) -> CheckResponse:
+    async def check(req: CheckRequest) -> CheckResponse:
         req_id = req.request_id or str(uuid.uuid4())
-        # Idempotency key support
-        idem_key = request.headers.get("x-idempotency-key")
-        if idem_key:
-            cached = _idem_cache.get(idem_key)
-            if cached:
-                return CheckResponse(**cached)
         result = await engine.check(
             tool_name=req.tool_name,
             args=req.args,
@@ -450,7 +447,18 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
             req.tool_name,
             result.verdict.value,
         )
-        response = CheckResponse(
+        if audit_recorder:
+            await asyncio.to_thread(
+                audit_recorder.record_event,
+                "policy_decision",
+                request_id=req_id,
+                session_id=req.session_id,
+                tool=req.tool_name,
+                verdict=result.verdict.value,
+                rule_id=result.rule_id,
+                approval_id=result.approval_id,
+            )
+        return CheckResponse(
             verdict=result.verdict.value,
             message=result.message,
             rule_id=result.rule_id,
@@ -460,12 +468,18 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
             shield_version=__version__,
             request_id=req_id,
         )
-        if idem_key:
-            _idem_cache.set(idem_key, response.model_dump())
-        return response
 
     @app.post("/api/v1/post-check", response_model=PostCheckResponse, dependencies=auth)
     async def post_check(req: PostCheckRequest) -> PostCheckResponse:
+        if audit_recorder and req.request_id and req.execution_status:
+            await asyncio.to_thread(
+                audit_recorder.record_event,
+                "execution_observed",
+                request_id=req.request_id,
+                session_id=req.session_id,
+                tool=req.tool_name,
+                status=req.execution_status,
+            )
         result = await engine.post_check(
             tool_name=req.tool_name,
             result=req.result,
@@ -536,7 +550,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
 
         return _PT(_metrics_collector.to_prometheus(), media_type="text/plain")
 
-    @app.post("/api/v1/reload", response_model=ReloadResponse, dependencies=auth)
+    @app.post("/api/v1/reload", response_model=ReloadResponse, dependencies=admin_auth)
     async def reload() -> ReloadResponse:
         """Reload rules from disk."""
         # Issue #204/#215: Use _compile_lock + to_thread to avoid blocking event loop
@@ -564,13 +578,20 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
             )
         except asyncio.TimeoutError:
             return ApprovalStatusResponse(approval_id=req.approval_id, status="timeout")
+        if audit_recorder and result["status"] in ("approved", "denied"):
+            await asyncio.to_thread(
+                audit_recorder.record_event,
+                "approval_observed",
+                approval_id=req.approval_id,
+                status=result["status"],
+            )
         return ApprovalStatusResponse(
             approval_id=req.approval_id,
             status=result["status"],
             responder=result.get("responder"),
         )
 
-    @app.post("/api/v1/clear-taint", response_model=ClearTaintResponse, dependencies=auth)
+    @app.post("/api/v1/clear-taint", response_model=ClearTaintResponse, dependencies=admin_auth)
     async def clear_taint(req: ClearTaintRequest) -> ClearTaintResponse:
         """Clear PII taint from a session, re-enabling outgoing calls."""
         # Issue #199: Use SessionManager.clear_taint() for atomic get+clear
@@ -580,7 +601,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
     @app.post(
         "/api/v1/respond-approval",
         response_model=RespondApprovalResponse,
-        dependencies=auth,
+        dependencies=admin_auth,
     )
     async def respond_approval(req: RespondApprovalRequest) -> RespondApprovalResponse:
         """Respond to a pending approval request (approve or deny)."""
@@ -600,7 +621,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
     @app.get(
         "/api/v1/pending-approvals",
         response_model=PendingApprovalsResponse,
-        dependencies=auth,
+        dependencies=admin_auth,
     )
     async def pending_approvals() -> PendingApprovalsResponse:
         """List all pending approval requests."""
@@ -624,7 +645,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
 
     # ── Kill switch endpoints ─────────────────────────────────────
 
-    @app.post("/api/v1/kill", response_model=KillSwitchResponse, dependencies=auth)
+    @app.post("/api/v1/kill", response_model=KillSwitchResponse, dependencies=admin_auth)
     async def kill_switch(request: Request) -> KillSwitchResponse:
         """Activate kill switch — block all tool calls."""
         reason = "Kill switch activated via API"
@@ -640,7 +661,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
         engine.kill(reason)
         return KillSwitchResponse(status="killed", reason=reason)
 
-    @app.post("/api/v1/resume", response_model=ResumeResponse, dependencies=auth)
+    @app.post("/api/v1/resume", response_model=ResumeResponse, dependencies=admin_auth)
     async def resume_switch() -> ResumeResponse:
         """Deactivate kill switch — resume normal operation."""
         engine.resume()
@@ -685,7 +706,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
 
     # ── Compile endpoint ──────────────────────────────────────────
 
-    @app.post("/api/v1/compile", response_model=CompileResponse, dependencies=auth)
+    @app.post("/api/v1/compile", response_model=CompileResponse, dependencies=admin_auth)
     async def compile_rule(req: CompileRequest) -> CompileResponse:
         """Compile natural language description into PolicyShield YAML rules."""
         from policyshield.ai.compiler import PolicyCompiler
@@ -704,7 +725,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
     @app.post(
         "/api/v1/compile-and-apply",
         response_model=CompileAndApplyResponse,
-        dependencies=auth,
+        dependencies=admin_auth,
     )
     async def compile_and_apply(req: CompileRequest) -> CompileAndApplyResponse:
         """Compile natural language description, merge into rules file, and reload."""

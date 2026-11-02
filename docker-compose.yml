@@ -1,20 +1,18 @@
-# PolicyShield — Docker Compose (production + dev)
+# PolicyShield server for local OpenClaw deployments
 # Usage: docker compose up -d
-
-version: "3.9"
 
 services:
   policyshield:
     build: .
     ports:
-      - "${POLICYSHIELD_PORT:-8100}:8100"
+      - "127.0.0.1:${POLICYSHIELD_PORT:-8100}:8100"
     volumes:
       - ./policies:/app/policies:ro
       - policyshield-traces:/app/traces
     environment:
-      - POLICYSHIELD_MODE=${POLICYSHIELD_MODE:-enforce}
       - POLICYSHIELD_FAIL_MODE=${POLICYSHIELD_FAIL_MODE:-closed}
-      - POLICYSHIELD_TOKEN=${POLICYSHIELD_TOKEN:-}
+      - POLICYSHIELD_API_TOKEN
+      - POLICYSHIELD_ADMIN_TOKEN
       - POLICYSHIELD_TRACE_DIR=/app/traces
       - POLICYSHIELD_TELEGRAM_TOKEN=${POLICYSHIELD_TELEGRAM_TOKEN:-}
       - POLICYSHIELD_TELEGRAM_CHAT_ID=${POLICYSHIELD_TELEGRAM_CHAT_ID:-}
@@ -27,38 +25,5 @@ services:
       retries: 3
       start_period: 10s
 
-  policyshield-server:
-    build:
-      context: .
-      dockerfile: Dockerfile.server
-    ports:
-      - "8100:8100"
-    volumes:
-      - ./policies:/app/policies:ro
-    environment:
-      - POLICYSHIELD_MODE=${POLICYSHIELD_MODE:-enforce}
-      - POLICYSHIELD_TOKEN=${POLICYSHIELD_TOKEN:-}
-
-  lint:
-    build: .
-    entrypoint: ["python", "-m", "ruff", "check", "."]
-    volumes:
-      - .:/app
-
-  test:
-    build: .
-    entrypoint: ["python", "-m", "pytest", "-x", "--tb=short"]
-    volumes:
-      - .:/app
-
-  # Optional: Redis for distributed session storage
-  # redis:
-  #   image: redis:7-alpine
-  #   ports:
-  #     - "6379:6379"
-  #   volumes:
-  #     - redis-data:/data
-
 volumes:
   policyshield-traces:
-  # redis-data:

@@ -71,9 +71,9 @@ describe("PolicyShieldClient", () => {
         expect(res.verdict).toBe("ALLOW");
     });
 
-    it("check: server down, fail_open=false", async () => {
+    it("check: server down blocks by default", async () => {
         mockFetchError();
-        const client = new PolicyShieldClient({ fail_open: false });
+        const client = new PolicyShieldClient();
         const res = await client.check({
             tool_name: "test",
             args: {},
@@ -81,6 +81,25 @@ describe("PolicyShieldClient", () => {
         });
         expect(res.verdict).toBe("BLOCK");
         expect(res.message).toContain("unreachable");
+    });
+
+    it.each([
+        ["unknown verdict", { verdict: "UNKNOWN", message: "" }],
+        ["redaction without args", { verdict: "REDACT", message: "" }],
+        ["approval without ID", { verdict: "APPROVE", message: "" }],
+        ["missing body", null],
+    ])("check: blocks %s even with fail_open", async (_label, payload) => {
+        mockFetch(payload);
+        const client = new PolicyShieldClient({ fail_open: true });
+        const result = await client.check({ tool_name: "test", args: {}, session_id: "s1" });
+        expect(result).toEqual({ verdict: "BLOCK", message: "Invalid PolicyShield verdict" });
+    });
+
+    it("check: blocks rejected requests even with fail_open", async () => {
+        mockFetch({}, 403);
+        const client = new PolicyShieldClient({ fail_open: true });
+        const result = await client.check({ tool_name: "test", args: {}, session_id: "s1" });
+        expect(result.verdict).toBe("BLOCK");
     });
 
     it("check: mode=disabled skips fetch", async () => {
@@ -91,8 +110,38 @@ describe("PolicyShieldClient", () => {
             args: {},
             session_id: "s1",
         });
+        await client.postCheck({ tool_name: "test", args: {}, result: "example", session_id: "s1" });
+        await client.getConstraints();
         expect(res.verdict).toBe("ALLOW");
         expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("approval: ignores a response for a different request", async () => {
+        mockFetch({ approval_id: "apr-other", status: "approved" });
+        const client = new PolicyShieldClient();
+        await expect(client.checkApproval("apr-1")).resolves.toEqual({
+            approval_id: "apr-1", status: "pending",
+        });
+    });
+
+    it("approval: treats an approval arriving after the deadline as timed out", async () => {
+        vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            return {
+                ok: true,
+                json: async () => ({ approval_id: "apr-1", status: "approved" }),
+            } as Response;
+        });
+        const client = new PolicyShieldClient();
+        await expect(client.waitForApproval("apr-1", { timeout: 10 })).rejects.toThrow("not resolved");
+    });
+
+    it("control: reports authorization errors", async () => {
+        mockFetch({}, 403);
+        const client = new PolicyShieldClient();
+        await expect(client.kill()).rejects.toThrow("HTTP 403");
+        await expect(client.resume()).rejects.toThrow("HTTP 403");
+        await expect(client.reload()).rejects.toThrow("HTTP 403");
     });
 
     it("check: no client-side audit override — BLOCK from server stays BLOCK", async () => {

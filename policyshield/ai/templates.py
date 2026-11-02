@@ -76,8 +76,8 @@ RULE_TEMPLATES: dict[str, str] = {
     when:
       tool: "{tool_name}"
       args:
-        - key: "path"
-          pattern: "^/safe/.*"
+        path:
+          regex: "^/safe/.*"
     then: allow
     message: "Allowed with safe path\"""",
     "redact_pii": """\

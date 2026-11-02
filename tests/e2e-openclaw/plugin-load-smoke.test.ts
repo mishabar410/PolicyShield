@@ -85,6 +85,7 @@ describe("Plugin Registration (simulating OpenClaw registry.ts createApi)", () =
             source: "/test/policyshield",
             config: {},
             pluginConfig: {
+                inject_constraints: true,
                 url: "http://127.0.0.1:1", // unreachable — that's fine for smoke test
                 timeout_ms: 200,
             },
@@ -121,7 +122,7 @@ describe("Plugin Registration (simulating OpenClaw registry.ts createApi)", () =
         const hookNames = hooks.map((h) => h.hookName);
         expect(hookNames).toContain("before_tool_call");
         expect(hookNames).toContain("after_tool_call");
-        expect(hookNames).toContain("before_agent_start");
+        expect(hookNames).toContain("before_prompt_build");
         expect(hooks).toHaveLength(3);
     });
 

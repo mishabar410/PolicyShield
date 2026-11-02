@@ -18,10 +18,10 @@ LABEL org.opencontainers.image.title="PolicyShield" \
 
 # Non-root user for security
 RUN adduser --disabled-password --gecos '' policyshield
+RUN install -d -o policyshield -g policyshield /app/traces
 USER policyshield
 
 COPY --from=builder /install /usr/local
-COPY --chown=policyshield:policyshield policyshield/ /app/policyshield/
 
 WORKDIR /app
 
@@ -29,10 +29,7 @@ WORKDIR /app
 VOLUME /app/policies
 
 # Default environment
-ENV POLICYSHIELD_MODE=enforce \
-    POLICYSHIELD_PORT=8100 \
-    POLICYSHIELD_HOST=0.0.0.0 \
-    POLICYSHIELD_FAIL_MODE=closed \
+ENV POLICYSHIELD_FAIL_MODE=closed \
     POLICYSHIELD_TRACE_DIR=/app/traces \
     POLICYSHIELD_LOG_LEVEL=INFO
 
@@ -41,5 +38,5 @@ EXPOSE 8100
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python -c "import httpx; httpx.get('http://localhost:8100/api/v1/health').raise_for_status()" || exit 1
 
-ENTRYPOINT ["python", "-m", "policyshield.cli.main"]
-CMD ["server", "--rules", "/app/policies", "--port", "8100"]
+ENTRYPOINT ["policyshield"]
+CMD ["server", "--rules", "/app/policies", "--host", "0.0.0.0", "--port", "8100"]

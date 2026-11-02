@@ -29,7 +29,7 @@ function createMockApi(config: Record<string, unknown> = {}) {
         name: "PolicyShield",
         source: "test",
         config: {},
-        pluginConfig: config,
+        pluginConfig: { inject_constraints: true, ...config },
         runtime: {},
         logger: {
             info: (msg: string) => logs.push(`INFO: ${msg}`),
@@ -67,7 +67,7 @@ describe("Plugin Registration (api.on pattern)", () => {
         expect(hooks.size).toBe(3);
         expect(hooks.has("before_tool_call")).toBe(true);
         expect(hooks.has("after_tool_call")).toBe(true);
-        expect(hooks.has("before_agent_start")).toBe(true);
+        expect(hooks.has("before_prompt_build")).toBe(true);
     });
 
     it("sets correct priorities", async () => {
@@ -76,13 +76,12 @@ describe("Plugin Registration (api.on pattern)", () => {
         await plugin.register!(api);
         expect(hooks.get("before_tool_call")?.priority).toBe(100);
         expect(hooks.get("after_tool_call")?.priority).toBe(100);
-        expect(hooks.get("before_agent_start")?.priority).toBe(50);
+        expect(hooks.get("before_prompt_build")?.priority).toBe(50);
     });
 
     it("exports correct metadata", () => {
         expect(plugin.id).toBe("policyshield");
         expect(plugin.name).toBe("PolicyShield");
-        expect(plugin.version).toBe("0.9.0");
         expect(plugin.description).toContain("PolicyShield");
     });
 });
@@ -203,12 +202,12 @@ describe("before_tool_call hook", () => {
         });
     });
 
-    it("hook error fails open — returns undefined", async () => {
+    it("blocks on an unexpected hook error even with fail_open enabled", async () => {
         // The client.check() has its own try-catch, so to trigger the *hook-level*
         // catch we need an error outside the client call. We do this via a Proxy
         // that throws on property access for the event object.
         mockFetch({}, 200); // health check
-        const { api, hooks, logs } = createMockApi({});
+        const { api, hooks, logs } = createMockApi({ fail_open: true });
         await plugin.register!(api);
         const handler = hooks.get("before_tool_call")!.handler;
 
@@ -224,7 +223,7 @@ describe("before_tool_call hook", () => {
             badEvent,
             { sessionKey: "sess-1", agentId: "agent-1", toolName: "test" },
         );
-        expect(result).toBeUndefined(); // fail-open
+        expect(result).toMatchObject({ block: true });
         expect(logs.some((l) => l.includes("before_tool_call hook error"))).toBe(true);
     });
 });
@@ -234,9 +233,29 @@ describe("after_tool_call hook", () => {
         vi.restoreAllMocks();
     });
 
+    it("correlates an observed tool outcome with its policy check", async () => {
+        const spy = mockFetch({ verdict: "ALLOW", message: "", pii_types: [] });
+        const { api, hooks } = createMockApi();
+        await plugin.register!(api);
+        const event = { toolName: "read", params: {}, toolCallId: "call-1" };
+        const context = { sessionKey: "s1" };
+
+        await hooks.get("before_tool_call")!.handler(event, context);
+        await hooks.get("after_tool_call")!.handler({ ...event, result: "note" }, context);
+
+        const check = spy.mock.calls.find(([url]) => String(url).endsWith("/check"))!;
+        const observation = spy.mock.calls.find(([url]) => String(url).endsWith("/post-check"))!;
+        const requestId = JSON.parse(check[1]!.body as string).request_id;
+        expect(requestId).toMatch(/^[a-f0-9]{64}$/);
+        expect(JSON.parse(observation[1]!.body as string)).toMatchObject({
+            request_id: requestId,
+            execution_status: "returned",
+        });
+    });
+
     it("sends post-check", async () => {
         const spy = mockFetch({ pii_types: [] });
-        const { api, hooks } = createMockApi({ mode: "disabled" });
+        const { api, hooks } = createMockApi();
         await plugin.register!(api);
         const handler = hooks.get("after_tool_call")!.handler;
         await handler(
@@ -251,7 +270,7 @@ describe("after_tool_call hook", () => {
 
     it("handles non-string result", async () => {
         const spy = mockFetch({ pii_types: [] });
-        const { api, hooks } = createMockApi({ mode: "disabled" });
+        const { api, hooks } = createMockApi();
         await plugin.register!(api);
         const handler = hooks.get("after_tool_call")!.handler;
         await handler(
@@ -271,16 +290,16 @@ describe("after_tool_call hook", () => {
     });
 });
 
-describe("before_agent_start hook", () => {
+describe("before_prompt_build hook", () => {
     afterEach(() => {
         vi.restoreAllMocks();
     });
 
     it("injects constraints", async () => {
         mockFetch({ summary: "No file deletions allowed" });
-        const { api, hooks } = createMockApi({ mode: "disabled" });
+        const { api, hooks } = createMockApi();
         await plugin.register!(api);
-        const handler = hooks.get("before_agent_start")!.handler;
+        const handler = hooks.get("before_prompt_build")!.handler;
         const result = (await handler(
             { prompt: "help me" },
             { agentId: "a1", sessionKey: "sess-1" },
@@ -294,7 +313,7 @@ describe("before_agent_start hook", () => {
         mockFetchError();
         const { api, hooks } = createMockApi({});
         await plugin.register!(api);
-        const handler = hooks.get("before_agent_start")!.handler;
+        const handler = hooks.get("before_prompt_build")!.handler;
         const result = await handler(
             { prompt: "hello" },
             { agentId: "a1" },

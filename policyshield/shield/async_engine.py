@@ -88,35 +88,19 @@ class AsyncShieldEngine(BaseShieldEngine):
         if self._otel:
             self._otel.on_check_end(span_ctx, result, latency_ms)
 
-        # Issue #200: Add timeout to prevent deadlock if lock is contended
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(
-                    self._apply_post_check,
-                    result,
-                    session_id,
-                    tool_name,
-                    latency_ms,
-                    args,
-                ),
-                timeout=self._engine_timeout,
-            )
-        except asyncio.TimeoutError:
-            logger.error(
-                "_apply_post_check timed out (%.1fs) for tool=%s — running side-effects in background",
-                self._engine_timeout,
-                tool_name,
-            )
-            asyncio.get_running_loop().run_in_executor(
-                None,
-                self._apply_post_check,
-                result,
-                session_id,
-                tool_name,
-                latency_ms,
-                args,
-            )
-            return result
+        post_check = asyncio.create_task(
+            asyncio.to_thread(self._apply_post_check, result, session_id, tool_name, latency_ms, args)
+        )
+        # A timed-out thread keeps running. Leave the existing work queued instead of recording the call twice.
+        completed, _ = await asyncio.wait({post_check}, timeout=self._engine_timeout)
+        if completed:
+            return post_check.result()
+        logger.error(
+            "_apply_post_check timed out (%.1fs) for tool=%s; finishing it in the background",
+            self._engine_timeout,
+            tool_name,
+        )
+        return result
 
     async def _do_check(
         self,

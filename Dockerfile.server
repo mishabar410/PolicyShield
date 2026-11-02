@@ -16,6 +16,7 @@ RUN mkdir -p /app/rules && chown pshield:pshield /app/rules
 # Install as non-root
 USER pshield
 RUN pip install --no-cache-dir --user ".[server]"
+ENV PATH="/app/.local/bin:${PATH}"
 
 EXPOSE 8100
 
