@@ -542,8 +542,9 @@ def _cmd_server(parsed: argparse.Namespace) -> int:
         print("❌ Both --tls-cert and --tls-key required", file=sys.stderr)
         return 1
 
-    app = create_app(engine, enable_watcher=parsed.reload)
-    uvicorn.run(app, **uvicorn_kwargs)
+    with TraceRecorder(Path(trace_dir) / "audit", batch_size=1) as audit:
+        app = create_app(engine, enable_watcher=parsed.reload, audit_recorder=audit)
+        uvicorn.run(app, **uvicorn_kwargs)
     return 0
 
 
@@ -1252,6 +1253,14 @@ async def _generate_ai(args: argparse.Namespace) -> int:
 
 def _output_yaml(yaml_text: str, output_path: str | None, **info: object) -> int:
     """Output YAML to file or stdout."""
+    from policyshield.core.parser import parse_rules_from_string
+
+    try:
+        rule_set = parse_rules_from_string(yaml_text)
+    except PolicyShieldParseError as exc:
+        print(f"✗ Invalid generated rules: {exc}", file=sys.stderr)
+        return 1
+
     if output_path:
         _write_file(str(output_path), yaml_text)
         print(f"✅ Rules saved to: {output_path}")
@@ -1263,10 +1272,6 @@ def _output_yaml(yaml_text: str, output_path: str | None, **info: object) -> int
     else:
         print(yaml_text)
 
-    # Validate output
-    from policyshield.core.parser import parse_rules_from_string
-
-    rule_set = parse_rules_from_string(yaml_text)
     print(f"\n✅ Valid: {len(rule_set.rules)} rule(s) parsed successfully")
     return 0
 

@@ -1,0 +1,17 @@
+test_suite: workspace-policy-demo
+rules_path: rules.yaml
+tests:
+  - name: The public note may be read
+    tool: demo_note
+    args: { action: read, note: public }
+    expect: { verdict: allow, rule_id: read-public-note }
+
+  - name: The private note is denied
+    tool: demo_note
+    args: { action: read, note: private }
+    expect: { verdict: block, rule_id: block-private-note }
+
+  - name: Unlisted notes are denied by default
+    tool: demo_note
+    args: { action: read, note: unlisted }
+    expect: { verdict: block, rule_id: __default__ }

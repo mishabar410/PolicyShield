@@ -189,3 +189,23 @@ jobs:
           npm install --global --ignore-scripts openclaw@2026.12.1
       - name: Verify the demo through OpenClaw
         run: python examples/openclaw-policy/demo.py
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      POLICYSHIELD_API_TOKEN: ci-runtime
+      POLICYSHIELD_ADMIN_TOKEN: ci-operator
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the documented Compose service
+        run: docker compose up -d --build --wait --wait-timeout 60 policyshield
+      - name: Verify readiness and API authentication
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:8100/readyz
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8100/api/v1/status)
+          test "$status" = "401"
+          curl --fail --silent --show-error -H "Authorization: Bearer $POLICYSHIELD_API_TOKEN" http://127.0.0.1:8100/api/v1/status
+      - name: Clean up
+        if: always()
+        run: docker compose down --volumes

@@ -18,7 +18,7 @@ npm install --global openclaw@2026.12.1
 python examples/openclaw-policy/demo.py
 ```
 
-The demo launches an isolated OpenClaw Gateway and PolicyShield on loopback. It invokes a synthetic note tool through the Gateway's HTTP API, so no model or provider credentials are needed.
+The demo launches an isolated OpenClaw Gateway and PolicyShield on loopback. It tests direct Gateway calls and a real agent turn driven by a deterministic local model fixture. It needs no external model or provider credentials.
 
 | Requested action | What the demo verifies |
 | --- | --- |
@@ -26,9 +26,10 @@ The demo launches an isolated OpenClaw Gateway and PolicyShield on loopback. It 
 | Read a private note | The gateway refuses the call before the tool runs. |
 | Update a draft and decline approval | The draft stays intact. |
 | Update a draft and grant approval | The draft changes only after approval. |
+| Let an agent request a draft update | Policy, approval and tool completion appear as linked events, and the draft contains the new text. |
 | Read a public note during a PolicyShield outage | OpenClaw refuses the call because it could not verify the policy. |
 
-The demo checks the JSONL audit entries for the matched rule IDs and verifies that tool arguments are hashed. The [demo policy](examples/openclaw-policy/rules.yaml) defaults to blocking unmatched actions.
+The demo matches each approval result to the original policy decision in JSONL and checks that decision traces hash tool arguments. The [demo policy](examples/openclaw-policy/rules.yaml) defaults to blocking unmatched actions.
 
 ## How it works
 

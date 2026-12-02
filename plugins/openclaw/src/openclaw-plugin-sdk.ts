@@ -44,12 +44,14 @@ export type PluginHookToolContext = {
     agentId?: string;
     sessionKey?: string;
     toolName: string;
+    toolCallId?: string;
 };
 
 // before_tool_call
 export type PluginHookBeforeToolCallEvent = {
     toolName: string;
     params: Record<string, unknown>;
+    toolCallId?: string;
 };
 
 export type PluginHookBeforeToolCallResult = {
@@ -62,6 +64,7 @@ export type PluginHookBeforeToolCallResult = {
 export type PluginHookAfterToolCallEvent = {
     toolName: string;
     params: Record<string, unknown>;
+    toolCallId?: string;
     result?: unknown;
     error?: string;
     durationMs?: number;

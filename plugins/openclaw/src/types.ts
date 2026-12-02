@@ -41,6 +41,8 @@ export type PostCheckRequest = {
     args: Record<string, unknown>;
     result: string;
     session_id: string;
+    request_id?: string;
+    execution_status?: "returned" | "error";
 };
 
 export type PostCheckResponse = {

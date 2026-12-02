@@ -21,7 +21,6 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
 from policyshield import __version__
-from policyshield.server.idempotency import IdempotencyCache
 from policyshield.server.metrics import MetricsCollector
 
 from policyshield.server.models import (
@@ -48,6 +47,7 @@ from policyshield.server.models import (
     StatusResponse,
 )
 from policyshield.shield.async_engine import AsyncShieldEngine
+from policyshield.trace.recorder import TraceRecorder
 
 
 def _rules_hash(engine: AsyncShieldEngine) -> str:
@@ -116,12 +116,18 @@ async def verify_admin_token(request: Request) -> None:
     _require_token(request, admin_token or api_token)
 
 
-def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastAPI:
+def create_app(
+    engine: AsyncShieldEngine,
+    enable_watcher: bool = False,
+    *,
+    audit_recorder: TraceRecorder | None = None,
+) -> FastAPI:
     """Create a FastAPI application wired to the given AsyncShieldEngine.
 
     Args:
         engine: A configured AsyncShieldEngine instance.
         enable_watcher: If True, start/stop rule file watcher with the app lifecycle.
+        audit_recorder: Optional recorder for correlated HTTP lifecycle events.
 
     Returns:
         A FastAPI app with /check, /post-check, /health, /constraints, /reload endpoints.
@@ -157,6 +163,8 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
         await asyncio.sleep(1)  # Brief drain window
         if engine._tracer:
             engine._tracer.flush()
+        if audit_recorder:
+            audit_recorder.flush()
         if (
             hasattr(engine, "_approval_backend")
             and engine._approval_backend
@@ -423,17 +431,9 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
     auth = [Depends(verify_token)]
     admin_auth = [Depends(verify_admin_token)]
 
-    _idem_cache = IdempotencyCache()
-
     @app.post("/api/v1/check", response_model=CheckResponse, dependencies=auth)
-    async def check(req: CheckRequest, request: Request) -> CheckResponse:
+    async def check(req: CheckRequest) -> CheckResponse:
         req_id = req.request_id or str(uuid.uuid4())
-        # Idempotency key support
-        idem_key = request.headers.get("x-idempotency-key")
-        if idem_key:
-            cached = _idem_cache.get(idem_key)
-            if cached:
-                return CheckResponse(**cached)
         result = await engine.check(
             tool_name=req.tool_name,
             args=req.args,
@@ -447,7 +447,18 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
             req.tool_name,
             result.verdict.value,
         )
-        response = CheckResponse(
+        if audit_recorder:
+            await asyncio.to_thread(
+                audit_recorder.record_event,
+                "policy_decision",
+                request_id=req_id,
+                session_id=req.session_id,
+                tool=req.tool_name,
+                verdict=result.verdict.value,
+                rule_id=result.rule_id,
+                approval_id=result.approval_id,
+            )
+        return CheckResponse(
             verdict=result.verdict.value,
             message=result.message,
             rule_id=result.rule_id,
@@ -457,12 +468,18 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
             shield_version=__version__,
             request_id=req_id,
         )
-        if idem_key:
-            _idem_cache.set(idem_key, response.model_dump())
-        return response
 
     @app.post("/api/v1/post-check", response_model=PostCheckResponse, dependencies=auth)
     async def post_check(req: PostCheckRequest) -> PostCheckResponse:
+        if audit_recorder and req.request_id and req.execution_status:
+            await asyncio.to_thread(
+                audit_recorder.record_event,
+                "execution_observed",
+                request_id=req.request_id,
+                session_id=req.session_id,
+                tool=req.tool_name,
+                status=req.execution_status,
+            )
         result = await engine.post_check(
             tool_name=req.tool_name,
             result=req.result,
@@ -561,6 +578,13 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
             )
         except asyncio.TimeoutError:
             return ApprovalStatusResponse(approval_id=req.approval_id, status="timeout")
+        if audit_recorder and result["status"] in ("approved", "denied"):
+            await asyncio.to_thread(
+                audit_recorder.record_event,
+                "approval_observed",
+                approval_id=req.approval_id,
+                status=result["status"],
+            )
         return ApprovalStatusResponse(
             approval_id=req.approval_id,
             status=result["status"],

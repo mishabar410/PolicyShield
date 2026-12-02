@@ -104,6 +104,17 @@ class TestGlobalExceptionHandler:
 
 
 class TestRequestId:
+    def test_policy_is_evaluated_on_every_check(self):
+        engine = _make_engine()
+        client = TestClient(create_app(engine))
+        headers = {"X-Idempotency-Key": "legacy-client-request"}
+        payload = {"tool_name": "read"}
+        assert client.post("/api/v1/check", json=payload, headers=headers).json()["verdict"] == "ALLOW"
+        engine.kill("maintenance")
+        assert client.post("/api/v1/check", json=payload, headers=headers).json()["verdict"] == "BLOCK"
+        engine.resume()
+        assert client.post("/api/v1/check", json=payload, headers=headers).json()["verdict"] == "ALLOW"
+
     def test_response_always_has_request_id(self, client: TestClient):
         resp = client.post("/api/v1/check", json={"tool_name": "test"})
         data = resp.json()

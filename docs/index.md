@@ -11,4 +11,4 @@ Install the Python library and CLI with `pip install policyshield`.
 - [Installation](getting-started/installation.md) and [quick start](getting-started/quickstart.md)
 - [Write](guides/writing-rules.md) and [test](guides/testing-rules.md) policy files
 - [Use the Python engine](api/engine.md) or inspect the [CLI](guides/cli.md)
-- [Connect another integration](use-cases.md)
+- [Deploy with Docker Compose](deployment.md)

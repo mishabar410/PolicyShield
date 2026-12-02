@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+- Reject unknown argument operators and malformed argument conditions when loading a policy.
+- Evaluate current policy on every HTTP check. The legacy idempotency header no longer reuses a stored verdict.
+- Record correlated policy decisions, observed approval results and reported tool outcomes. The demo exercises the full chain through an OpenClaw agent turn backed by a local model fixture.
+- Remove obsolete planning and comparison pages and correct the documented Compose authentication and listener configuration.
 - Verify allow, block, approval and denial through a pinned OpenClaw Gateway and a synthetic tool.
 - Start the OpenClaw plugin when the Gateway starts. The optional policy hint uses the current prompt hook.
 - Block aborted checks, invalid verdicts and unresolved approvals by default. Existing configurations can opt into allowing transport and HTTP 5xx failures.

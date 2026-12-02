@@ -13,6 +13,7 @@ export default {
         const workspace = api.pluginConfig.workspace;
         api.registerTool({
             name: "demo_note",
+            label: "Demo note",
             description: "Read a synthetic workspace note or update the draft.",
             parameters: {
                 type: "object",

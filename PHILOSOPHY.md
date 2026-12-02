@@ -16,10 +16,10 @@ For the bundled demo, approval state is held in one Python process. Restarting i
 
 The CLI server hashes tool arguments by default. The trace retains verdict, rule ID, tool name, and session ID for investigation. A hash can be sensitive when the input is easy to guess. Track access and retention accordingly.
 
-A trace records what the engine decided. An `APPROVE` entry means the check requested review. Use operator responses and runtime logs to establish the eventual execution outcome. The demo independently checks the file contents to establish whether the write happened.
+A decision trace records what the engine decided. The HTTP audit log connects the verdict to the observed approval by approval ID and to a reported tool outcome by request ID. Execution evidence requires a runtime post-call event. The Gateway demo checks the file contents to establish whether the write happened.
 
 ## Define the boundary honestly
 
 The enforcement claim covers an enabled plugin on an OpenClaw invocation path that dispatches the hook. OpenClaw and the host own OS isolation, tool permissions, and any execution outside that path. The current post-call hook scans available output for PII and logs matches after the call. Its result has no effect on the text the model receives.
 
-The deterministic demo invokes a real tool through a real Gateway HTTP endpoint without inference. This makes the policy contract test repeatable. Model behavior, channel behavior, and other OpenClaw execution paths need their own integration evidence.
+The deterministic demo uses both direct Gateway calls and an agent turn backed by a local model fixture. It verifies the policy contract and actual tool side effects without depending on external inference. Other OpenClaw harnesses and tools need their own integration evidence.
