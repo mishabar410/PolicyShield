@@ -52,7 +52,7 @@ policyshield server --rules <path> [--port PORT] [--host HOST] [--mode MODE] [--
 |----------|---------|-------------|
 | `--rules` | (required) | Path to rules YAML file |
 | `--port` | `8100` | Server port |
-| `--host` | `0.0.0.0` | Server host |
+| `--host` | `127.0.0.1` | Server host |
 | `--mode` | `enforce` | Mode: `enforce`, `audit`, `disabled` |
 | `--workers` | `1` | Number of uvicorn workers |
 

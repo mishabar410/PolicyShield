@@ -4,6 +4,14 @@ All notable changes to PolicyShield will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+- Verify allow, block, approval and denial through a pinned OpenClaw Gateway and a synthetic tool.
+- Start the OpenClaw plugin when the Gateway starts. The optional policy hint uses the current prompt hook.
+- Block aborted checks, invalid verdicts and unresolved approvals by default. Existing configurations can opt into allowing transport and HTTP 5xx failures.
+- Separate the runtime and operator credentials for policy changes and approval responses. The CLI server defaults to loopback and hashes tool arguments in audit traces.
+- Ship TypeScript declarations in the npm archive and compile a consumer against the packaged artifact in CI.
+
 ## [0.14.0] - 2026-03-01
 
 ### Added — Tier 3A: v1.0 Essential Features (601–605)
