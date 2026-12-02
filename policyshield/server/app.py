@@ -94,30 +94,26 @@ def _get_cached_tokens() -> tuple[str | None, str | None]:
     return _CACHED_API_TOKEN, _CACHED_ADMIN_TOKEN
 
 
-async def verify_token(request: Request) -> None:
-    """Verify Bearer token if POLICYSHIELD_API_TOKEN is set.
-
-    Health endpoint is always public (for Docker/K8s healthchecks).
-    Admin endpoints (/reload, /kill-switch) require ADMIN_TOKEN if set.
-    When no token is configured, all endpoints are open (dev mode).
-    """
-    api_token, admin_token = _get_cached_tokens()
-
-    admin_paths = ("/api/v1/reload", "/api/v1/kill")
-    is_admin = any(request.url.path.startswith(p) for p in admin_paths)
-
-    if is_admin:
-        required = admin_token or api_token  # Fallback to API token
-    else:
-        required = api_token
-
+def _require_token(request: Request, required: str | None) -> None:
     if required is None:
         return  # No auth configured
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer token")
-    if not hmac.compare_digest(auth_header[7:], required):
+    if not hmac.compare_digest(auth_header[7:].encode("utf-8"), required.encode("utf-8")):
         raise HTTPException(status_code=403, detail="Invalid token")
+
+
+async def verify_token(request: Request) -> None:
+    """Authenticate tool checks using the runtime token or the sole configured token."""
+    api_token, admin_token = _get_cached_tokens()
+    _require_token(request, api_token or admin_token)
+
+
+async def verify_admin_token(request: Request) -> None:
+    """Authenticate policy changes and human approval using the operator token."""
+    api_token, admin_token = _get_cached_tokens()
+    _require_token(request, admin_token or api_token)
 
 
 def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastAPI:
@@ -425,6 +421,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
         return JSONResponse(status_code=422, content=detail)
 
     auth = [Depends(verify_token)]
+    admin_auth = [Depends(verify_admin_token)]
 
     _idem_cache = IdempotencyCache()
 
@@ -536,7 +533,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
 
         return _PT(_metrics_collector.to_prometheus(), media_type="text/plain")
 
-    @app.post("/api/v1/reload", response_model=ReloadResponse, dependencies=auth)
+    @app.post("/api/v1/reload", response_model=ReloadResponse, dependencies=admin_auth)
     async def reload() -> ReloadResponse:
         """Reload rules from disk."""
         # Issue #204/#215: Use _compile_lock + to_thread to avoid blocking event loop
@@ -570,7 +567,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
             responder=result.get("responder"),
         )
 
-    @app.post("/api/v1/clear-taint", response_model=ClearTaintResponse, dependencies=auth)
+    @app.post("/api/v1/clear-taint", response_model=ClearTaintResponse, dependencies=admin_auth)
     async def clear_taint(req: ClearTaintRequest) -> ClearTaintResponse:
         """Clear PII taint from a session, re-enabling outgoing calls."""
         # Issue #199: Use SessionManager.clear_taint() for atomic get+clear
@@ -580,7 +577,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
     @app.post(
         "/api/v1/respond-approval",
         response_model=RespondApprovalResponse,
-        dependencies=auth,
+        dependencies=admin_auth,
     )
     async def respond_approval(req: RespondApprovalRequest) -> RespondApprovalResponse:
         """Respond to a pending approval request (approve or deny)."""
@@ -600,7 +597,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
     @app.get(
         "/api/v1/pending-approvals",
         response_model=PendingApprovalsResponse,
-        dependencies=auth,
+        dependencies=admin_auth,
     )
     async def pending_approvals() -> PendingApprovalsResponse:
         """List all pending approval requests."""
@@ -624,7 +621,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
 
     # ── Kill switch endpoints ─────────────────────────────────────
 
-    @app.post("/api/v1/kill", response_model=KillSwitchResponse, dependencies=auth)
+    @app.post("/api/v1/kill", response_model=KillSwitchResponse, dependencies=admin_auth)
     async def kill_switch(request: Request) -> KillSwitchResponse:
         """Activate kill switch — block all tool calls."""
         reason = "Kill switch activated via API"
@@ -640,7 +637,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
         engine.kill(reason)
         return KillSwitchResponse(status="killed", reason=reason)
 
-    @app.post("/api/v1/resume", response_model=ResumeResponse, dependencies=auth)
+    @app.post("/api/v1/resume", response_model=ResumeResponse, dependencies=admin_auth)
     async def resume_switch() -> ResumeResponse:
         """Deactivate kill switch — resume normal operation."""
         engine.resume()
@@ -685,7 +682,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
 
     # ── Compile endpoint ──────────────────────────────────────────
 
-    @app.post("/api/v1/compile", response_model=CompileResponse, dependencies=auth)
+    @app.post("/api/v1/compile", response_model=CompileResponse, dependencies=admin_auth)
     async def compile_rule(req: CompileRequest) -> CompileResponse:
         """Compile natural language description into PolicyShield YAML rules."""
         from policyshield.ai.compiler import PolicyCompiler
@@ -704,7 +701,7 @@ def create_app(engine: AsyncShieldEngine, enable_watcher: bool = False) -> FastA
     @app.post(
         "/api/v1/compile-and-apply",
         response_model=CompileAndApplyResponse,
-        dependencies=auth,
+        dependencies=admin_auth,
     )
     async def compile_and_apply(req: CompileRequest) -> CompileAndApplyResponse:
         """Compile natural language description, merge into rules file, and reload."""

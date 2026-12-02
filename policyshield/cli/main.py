@@ -154,7 +154,7 @@ def app(args: list[str] | None = None) -> int:
     server_parser = subparsers.add_parser("server", help="Start PolicyShield HTTP server")
     server_parser.add_argument("--rules", required=True, help="Path to YAML rules file or directory")
     server_parser.add_argument("--port", type=int, default=8100, help="Server port (default: 8100)")
-    server_parser.add_argument("--host", default="0.0.0.0", help="Server host (default: 0.0.0.0)")
+    server_parser.add_argument("--host", default="127.0.0.1", help="Server host (default: 127.0.0.1)")
     server_parser.add_argument(
         "--mode",
         choices=["enforce", "audit", "disabled"],
@@ -495,11 +495,13 @@ def _cmd_server(parsed: argparse.Namespace) -> int:
     from policyshield.trace.recorder import TraceRecorder
 
     trace_dir = os.environ.get("POLICYSHIELD_TRACE_DIR", "./traces")
-    trace_recorder = TraceRecorder(trace_dir)
+    trace_privacy = os.environ.get("POLICYSHIELD_TRACE_PRIVACY", "true").lower() in ("1", "true")
+    trace_recorder = TraceRecorder(trace_dir, privacy_mode=trace_privacy)
 
     engine = AsyncShieldEngine(
         rules=rules_path,
         mode=mode,
+        fail_open=False,
         approval_backend=approval_backend,
         sanitizer=sanitizer,
         trace_recorder=trace_recorder,

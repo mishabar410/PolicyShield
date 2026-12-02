@@ -18,7 +18,7 @@
  *   7. Hot reload — reload rules via real API
  *   8. Post-check — PII detection in tool output
  *   9. Constraints — real policy summary from engine
- *  10. Full hook cycle — before_agent_start + before_tool_call + after_tool_call
+ *  10. Full hook cycle — before_prompt_build + before_tool_call + after_tool_call
  *  11. /policyshield commands — status, rules
  *  12. Status and rules endpoints
  */
@@ -39,7 +39,7 @@ const registerPlugin_ = pluginModule.register!.bind(pluginModule);
 type PluginHookName =
     | "before_tool_call"
     | "after_tool_call"
-    | "before_agent_start";
+    | "before_prompt_build";
 
 type HookRegistration = {
     hookName: PluginHookName;
@@ -60,7 +60,7 @@ function createMockApi(
         description: "real-server e2e",
         source: "/e2e/policyshield",
         config: {},
-        pluginConfig,
+        pluginConfig: { inject_constraints: true, ...pluginConfig },
         runtime: { version: "2026.2.14" },
         logger: {
             debug: vi.fn(),
@@ -519,10 +519,10 @@ describe("Real Server E2E: Plugin ↔ PolicyShield Server", () => {
             const hooks: HookRegistration[] = [];
             const api = await registerPlugin(hooks);
 
-            // 1. before_agent_start — should inject constraints
+            // 1. before_prompt_build — should inject constraints
             const agentResult = await runChainHook(
                 hooks,
-                "before_agent_start",
+                "before_prompt_build",
                 {},
                 { agentId: "lifecycle-agent", sessionKey: "real-e2e-10" },
             );

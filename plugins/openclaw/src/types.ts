@@ -3,6 +3,8 @@ export type PluginConfig = {
     /** "enforce" (default) or "disabled". Audit mode is configured on the server. */
     mode?: "enforce" | "disabled";
     fail_open?: boolean;
+    /** Add a policy summary to the model prompt when OpenClaw grants conversation access. */
+    inject_constraints?: boolean;
     timeout_ms?: number;
     /** Bearer token for PolicyShield server authentication. If set, all API requests include this token. */
     api_token?: string;
